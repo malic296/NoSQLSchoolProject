@@ -1,0 +1,107 @@
+name: nosql-cassandra
+
+x-cassandra-node: &cassandra-node
+  build:
+    context: .
+    dockerfile: Dockerfile
+    args:
+      CASSANDRA_VERSION: ${CASSANDRA_VERSION}
+  image: school-cassandra:${CASSANDRA_VERSION}
+  mem_limit: ${CASSANDRA_MEM_LIMIT}
+  networks:
+    - cassandra
+  healthcheck:
+    test: ["CMD-SHELL", "nodetool info | grep -q 'Native Transport active: true'"]
+    interval: 10s
+    timeout: 10s
+    retries: 30
+    start_period: 90s
+
+x-cassandra-env: &cassandra-env
+  CASSANDRA_CLUSTER_NAME: ${CASSANDRA_CLUSTER_NAME}
+  CASSANDRA_DC: ${CASSANDRA_DC}
+  CASSANDRA_RACK: ${CASSANDRA_RACK}
+  CASSANDRA_SEEDS: cassandra-1,cassandra-2
+  MAX_HEAP_SIZE: ${CASSANDRA_HEAP_SIZE}
+  HEAP_NEWSIZE: ${CASSANDRA_HEAP_NEWSIZE}
+  CASSANDRA_KEYSPACE: ${CASSANDRA_KEYSPACE}
+  CASSANDRA_SUPERUSER: ${CASSANDRA_SUPERUSER}
+  CASSANDRA_SUPERUSER_PASSWORD: ${CASSANDRA_SUPERUSER_PASSWORD}
+
+services:
+  cassandra-1:
+    <<: *cassandra-node
+    container_name: cassandra-1
+    environment:
+      <<: *cassandra-env
+    ports:
+      - "${CASSANDRA_PORT}:9042"
+    volumes:
+      - cassandra_1_data:/var/lib/cassandra
+      - ./scripts:/scripts:ro
+
+  cassandra-2:
+    <<: *cassandra-node
+    container_name: cassandra-2
+    depends_on:
+      cassandra-1:
+        condition: service_healthy
+    environment:
+      <<: *cassandra-env
+    volumes:
+      - cassandra_2_data:/var/lib/cassandra
+      - ./scripts:/scripts:ro
+
+  cassandra-3:
+    <<: *cassandra-node
+    container_name: cassandra-3
+    depends_on:
+      cassandra-2:
+        condition: service_healthy
+    environment:
+      <<: *cassandra-env
+    volumes:
+      - cassandra_3_data:/var/lib/cassandra
+      - ./scripts:/scripts:ro
+
+  cassandra-init:
+    image: python:${PYTHON_VERSION}
+    container_name: cassandra-init
+    depends_on:
+      cassandra-1:
+        condition: service_healthy
+      cassandra-2:
+        condition: service_healthy
+      cassandra-3:
+        condition: service_healthy
+    environment:
+      CASS_DRIVER_NO_EXTENSIONS: "1"
+      CASSANDRA_HOSTS: cassandra-1,cassandra-2,cassandra-3
+      CASSANDRA_DC: ${CASSANDRA_DC}
+      CASSANDRA_KEYSPACE: ${CASSANDRA_KEYSPACE}
+      CASSANDRA_REPLICATION_FACTOR: ${CASSANDRA_REPLICATION_FACTOR}
+      CASSANDRA_SUPERUSER: ${CASSANDRA_SUPERUSER}
+      CASSANDRA_SUPERUSER_PASSWORD: ${CASSANDRA_SUPERUSER_PASSWORD}
+      APP_USER: ${APP_USER}
+      APP_PASSWORD: ${APP_PASSWORD}
+      RO_USER: ${RO_USER}
+      RO_PASSWORD: ${RO_PASSWORD}
+    volumes:
+      - ./scripts:/scripts:ro
+      - ./data:/data:ro
+    networks:
+      - cassandra
+    restart: "no"
+    command:
+      - sh
+      - -c
+      - pip install --no-cache-dir --quiet cassandra-driver==${CASSANDRA_DRIVER_VERSION} && python /scripts/init.py
+
+volumes:
+  cassandra_1_data:
+  cassandra_2_data:
+  cassandra_3_data:
+
+networks:
+  cassandra:
+    driver: bridge

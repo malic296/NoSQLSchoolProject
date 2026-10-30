@@ -1,0 +1,46 @@
+cluster_name: 'SchoolCluster'
+num_tokens: 16
+allocate_tokens_for_local_replication_factor: 3
+partitioner: org.apache.cassandra.dht.Murmur3Partitioner
+
+data_file_directories:
+    - /var/lib/cassandra/data
+commitlog_directory: /var/lib/cassandra/commitlog
+hints_directory: /var/lib/cassandra/hints
+saved_caches_directory: /var/lib/cassandra/saved_caches
+
+commitlog_sync: periodic
+commitlog_sync_period: 10000ms
+disk_failure_policy: stop
+commit_failure_policy: stop
+auto_snapshot: true
+
+hinted_handoff_enabled: true
+max_hint_window: 3h
+
+seed_provider:
+    - class_name: org.apache.cassandra.locator.SimpleSeedProvider
+      parameters:
+          - seeds: "127.0.0.1:7000"
+
+endpoint_snitch: GossipingPropertyFileSnitch
+listen_address: localhost
+rpc_address: localhost
+# broadcast_address:
+# broadcast_rpc_address:
+
+storage_port: 7000
+native_transport_port: 9042
+start_native_transport: true
+
+authenticator: PasswordAuthenticator
+authorizer: CassandraAuthorizer
+role_manager: CassandraRoleManager
+network_authorizer: CassandraNetworkAuthorizer
+
+roles_validity: 2000ms
+permissions_validity: 2000ms
+credentials_validity: 2000ms
+
+user_defined_functions_enabled: true
+materialized_views_enabled: true

@@ -1,0 +1,49 @@
+{
+  "index_patterns": ["flights*"],
+  "priority": 200,
+  "template": {
+    "settings": {
+      "number_of_shards": 1,
+      "number_of_replicas": 1,
+      "refresh_interval": "5s"
+    },
+    "mappings": {
+      "dynamic": "strict",
+      "properties": {
+        "@timestamp": { "type": "date" },
+        "source_file": { "type": "keyword" },
+        "year": { "type": "short" },
+        "month": { "type": "byte" },
+        "day": { "type": "byte" },
+        "day_of_week": { "type": "byte" },
+        "airline": { "type": "keyword" },
+        "flight_number": { "type": "keyword" },
+        "tail_number": { "type": "keyword" },
+        "origin_airport": { "type": "keyword" },
+        "destination_airport": { "type": "keyword" },
+        "scheduled_departure": { "type": "integer" },
+        "departure_time": { "type": "integer" },
+        "departure_delay": { "type": "integer" },
+        "taxi_out": { "type": "integer" },
+        "wheels_off": { "type": "integer" },
+        "scheduled_time": { "type": "integer" },
+        "elapsed_time": { "type": "integer" },
+        "air_time": { "type": "integer" },
+        "distance": { "type": "integer" },
+        "wheels_on": { "type": "integer" },
+        "taxi_in": { "type": "integer" },
+        "scheduled_arrival": { "type": "integer" },
+        "arrival_time": { "type": "integer" },
+        "arrival_delay": { "type": "integer" },
+        "diverted": { "type": "boolean" },
+        "cancelled": { "type": "boolean" },
+        "cancellation_reason": { "type": "keyword" },
+        "air_system_delay": { "type": "integer" },
+        "security_delay": { "type": "integer" },
+        "airline_delay": { "type": "integer" },
+        "late_aircraft_delay": { "type": "integer" },
+        "weather_delay": { "type": "integer" }
+      }
+    }
+  }
+}

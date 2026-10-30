@@ -1,0 +1,438 @@
+# Dotazy ve formatu konzole Dev Tools (Query DSL a ES|QL).
+# Indexy: flights (40 000 letu, 1.-3. 1. 2015), airports (322 letist), airlines (14 aerolinek).
+# Kazdy dotaz obsahuje: zadani v prirozenem jazyce, presny dotaz, vystup z konzole,
+# vysvetleni pouzitych prikazu a interpretaci vysledku.
+
+# ==================================================================
+# Dotaz 1 - Nespolehlive aerolinky s dostatecnym poctem letu
+# ==================================================================
+# Zadani:
+#   Ktere aerolinky maji nejvyssi prumerne zpozdeni na priletu, kdyz zapocitame
+#   jen skutecne uskutecnene lety (ne zrusene, ne odklonene) a jen aerolinky,
+#   ktere odbavily vic nez 500 letu? U kazde chceme i procento letu zpozdenych
+#   o vic nez 15 minut.
+
+GET flights/_search
+{
+  "size": 0,
+  "query": {
+    "bool": {
+      "filter": [
+        { "term": { "cancelled": false } },
+        { "range": { "@timestamp": { "gte": "2015-01-01", "lte": "2015-01-31" } } }
+      ],
+      "must_not": [
+        { "term": { "diverted": true } }
+      ]
+    }
+  },
+  "aggs": {
+    "podle_aerolinky": {
+      "terms": {
+        "field": "airline",
+        "size": 20,
+        "order": { "prumerne_zpozdeni": "desc" }
+      },
+      "aggs": {
+        "prumerne_zpozdeni": { "avg": { "field": "arrival_delay" } },
+        "zpozdene_lety": {
+          "filter": { "range": { "arrival_delay": { "gt": 15 } } }
+        },
+        "podil_zpozdenych": {
+          "bucket_script": {
+            "buckets_path": { "zpozdene": "zpozdene_lety>_count", "vse": "_count" },
+            "script": "params.zpozdene / params.vse * 100"
+          }
+        },
+        "jen_velke": {
+          "bucket_selector": {
+            "buckets_path": { "pocet": "_count" },
+            "script": "params.pocet > 500"
+          }
+        }
+      }
+    }
+  }
+}
+
+# Vystup (zkraceno, aerolinka / pocet letu / prumerne zpozdeni / podil zpozdenych v %):
+#   MQ  2190  22.27  46.26
+#   F9   609  19.91  38.42
+#   HA   563  19.57  35.17
+#   AA  3769  19.29  34.84
+#   OO  4129  15.85  31.44
+#   NK   718  13.47  31.48
+#   hits.total = 10000+ (relation "gte", presny pocet neni pocitan)
+#
+# Vysvetleni:
+#   - bool.filter drzi podminky, ktere se nepodileji na skore a jsou cachovane
+#     (filter context) - term na boolean poli cancelled a range nad @timestamp.
+#   - must_not vyradi odklonene lety.
+#   - terms je bucket agregace: rozdeli dokumenty do kyblu podle hodnoty keyword
+#     pole airline. Razeni "order" odkazuje na vnorenou metrickou agregaci.
+#   - avg je metricka agregace, pocita prumer z arrival_delay v ramci kyblu.
+#   - filter uvnitr kyblu vytvori podmnozinu zpozdenych letu, aniz bychom museli
+#     poslat druhy dotaz.
+#   - bucket_script je pipeline agregace: bezi az nad hotovymi vysledky kyblu
+#     a dopocita odvozenou metriku (procento) ze dvou jinych hodnot.
+#   - bucket_selector je take pipeline agregace, ale filtruje cele kybly -
+#     zahodi aerolinky s malo lety, u kterych by byl prumer statisticky nespolehlivy.
+#
+# Interpretace:
+#   Nejhorsi je MQ (American Eagle) - skoro polovina jeho letu dorazila o vic nez
+#   15 minut pozdeji, prumerne zpozdeni 22 minut. Velci dopravci AA a OO maji podobne
+#   vysoke zpozdeni, ale na mnohem vetsim objemu letu, takze dopad na cestujici je
+#   vetsi. bucket_selector je tu podstatny: bez nej by se na prvni mista dostali
+#   dopravci s par desitkami letu a jednim extremnim zpozdenim.
+
+
+# ==================================================================
+# Dotaz 2 - Vyvoj rusenych letu v case
+# ==================================================================
+# Zadani:
+#   Jak se den po dni vyvijel pocet zrusenych letu, kolik jich bylo kumulativne
+#   od zacatku sledovaneho obdobi a o kolik se pocet zmenil oproti predchozimu dni?
+
+GET flights/_search
+{
+  "size": 0,
+  "query": {
+    "bool": {
+      "filter": [
+        { "term": { "cancelled": true } }
+      ]
+    }
+  },
+  "aggs": {
+    "po_dnech": {
+      "date_histogram": {
+        "field": "@timestamp",
+        "calendar_interval": "day",
+        "min_doc_count": 0
+      },
+      "aggs": {
+        "kumulativne": { "cumulative_sum": { "buckets_path": "_count" } },
+        "zmena": { "derivative": { "buckets_path": "_count" } }
+      }
+    }
+  }
+}
+
+# Vystup (datum / zrusenych za den / kumulativne / zmena oproti predchozimu dni):
+#   2015-01-01  466  466  (prvni kybel, derivative nema z ceho pocitat)
+#   2015-01-02  257  723  -209.0
+#   2015-01-03  200  923  -57.0
+#   hits.total = 923
+#
+# Vysvetleni:
+#   - date_histogram rozdeli dokumenty do casovych kyblu podle pole @timestamp.
+#     calendar_interval "day" respektuje kalendarni dny vcetne prestupnych sekund
+#     a letniho casu (na rozdil od fixed_interval, ktery pocita presnych 24 hodin).
+#   - min_doc_count: 0 vynuti i prazdne dny, aby casova rada nemela diry -
+#     to je dulezite prave pro navazujici pipeline agregace.
+#   - cumulative_sum je pipeline agregace typu parent: pro kazdy kybel secte
+#     vsechny predchozi hodnoty. Vznikne narustajici krivka.
+#   - derivative je take parent pipeline agregace a vraci rozdil oproti
+#     predchozimu kyblu. U prvniho kyblu chybi, protoze nema predchudce.
+#
+# Interpretace:
+#   1. 1. 2015 bylo zruseno 466 letu, coz je vic nez dalsi dva dny dohromady.
+#   derivative to ukazuje cislem -209 druhy den. Jde o novorocni spicku v kombinaci
+#   se zimnim pocasim. Kumulativni rada (923) odpovida celkovemu poctu zrusenych
+#   letu v datove sade, coz slouzi jako kontrola spravnosti agregace.
+#   Pozn.: datova sada obsahuje jen prvni tri dny ledna 2015 (40 000 letu).
+
+
+# ==================================================================
+# Dotaz 3 - Mezinarodni letiste ve vybranych statech
+# ==================================================================
+# Zadani:
+#   Najdi letiste, ktera maji v nazvu slovo "International", lezi v Texasu,
+#   Kalifornii nebo na Floride, ale nejsou v Houstonu. Vysledek sered podle
+#   statu a potom abecedne podle nazvu letiste.
+
+GET airports/_search
+{
+  "size": 5,
+  "query": {
+    "bool": {
+      "must": [
+        { "wildcard": { "airport_name.keyword": { "value": "*International*" } } }
+      ],
+      "filter": [
+        { "terms": { "state": ["TX", "CA", "FL"] } }
+      ],
+      "must_not": [
+        { "term": { "city": "Houston" } }
+      ]
+    }
+  },
+  "sort": [
+    { "state": "asc" },
+    { "airport_name.keyword": "asc" }
+  ],
+  "_source": ["iata_code", "airport_name", "city", "state"]
+}
+
+# Vystup (celkem 35 letist, prvnich 5):
+#   FAT  CA  Fresno       | Fresno Yosemite International Airport
+#   LAX  CA  Los Angeles  | Los Angeles International Airport
+#   SJC  CA  San Jose     | Norman Y. Mineta San Jose International Airport
+#   OAK  CA  Oakland      | Oakland International Airport
+#   ONT  CA  Ontario      | Ontario International Airport
+#
+# Vysvetleni:
+#   - wildcard hleda vzor nad NEanalyzovanym polem airport_name.keyword.
+#     Kdybychom pouzili analyzovane pole airport_name (typ text), vzor by se
+#     porovnaval proti jednotlivym tokenum, ne proti celemu nazvu.
+#     Uvodni hvezdicka je drahá - ES musi projit cely slovnik termu daneho pole.
+#   - terms ve filter kontextu je mnozinovy filtr (OR nad seznamem hodnot).
+#   - must_not vyradi Houston; term funguje presne, protoze city je keyword.
+#   - sort nad keyword poli je mozny, protoze keyword ma doc_values.
+#     Nad polem typu text by razeni skoncilo chybou.
+#   - _source omezuje vracene sloupce, coz setri prenos po siti.
+#
+# Interpretace:
+#   Ve trech nejvetsich leteckych statech je 35 letist se slovem "International"
+#   v nazvu. Dotaz ukazuje rozdil mezi text a keyword mapovanim: stejny obsah je
+#   ulozen dvakrat (airport_name pro fulltext, airport_name.keyword pro presne
+#   porovnani, razeni a agregace).
+
+
+# ==================================================================
+# Dotaz 4 - Profil nejvytizenejsich letist
+# ==================================================================
+# Zadani:
+#   U peti nejvytizenejsich odletovych letist zjisti, do kolika ruznych destinaci
+#   se z nich leta, jak vypada rozlozeni zpozdeni pri odletu (median, 90. a 99.
+#   percentil) a jaka je prumerna delka letu.
+
+GET flights/_search
+{
+  "size": 0,
+  "query": {
+    "bool": {
+      "filter": [
+        { "term": { "cancelled": false } }
+      ]
+    }
+  },
+  "aggs": {
+    "letiste": {
+      "terms": { "field": "origin_airport", "size": 5 },
+      "aggs": {
+        "ruznych_destinaci": { "cardinality": { "field": "destination_airport" } },
+        "zpozdeni": {
+          "percentiles": { "field": "departure_delay", "percents": [50, 90, 99] }
+        },
+        "vzdalenost": { "avg": { "field": "distance" } }
+      }
+    }
+  }
+}
+
+# Vystup (letiste / lety / destinaci / p50 / p90 / p99 / prum. vzdalenost v milich):
+#   ATL  2261  164  -0.2   32.1   90.0   680
+#   ORD  1884  153   1.0   46.7  149.0   745
+#   DFW  1781  146  16.0   79.0  205.4   811
+#   LAX  1528   78   1.0   44.0  166.0  1265
+#   DEN  1513  135  16.0   68.0  158.5   892
+#
+# Vysvetleni:
+#   - terms bez explicitniho order radi podle poctu dokumentu sestupne.
+#   - cardinality je priblizna agregace poctu unikatnich hodnot (algoritmus
+#     HyperLogLog++). Do nekolika tisic hodnot je prakticky presna a na rozdil
+#     od terms nemusi drzet v pameti vsechny kybly.
+#   - percentiles pouziva algoritmus TDigest. Vraci rozlozeni hodnot, ne jen
+#     prumer - diky tomu vidime i chovani "ocasu" rozdeleni.
+#   - avg nad poctem mil doplnuje charakter letiste (regionalni vs. dalkove).
+#
+# Interpretace:
+#   ATL je nejvytizenejsi a zaroven nejspolehlivejsi: median zpozdeni je zaporny,
+#   tedy vice nez polovina letu odleta driv, nez ma letovy rad. DFW a DEN maji
+#   median 16 minut, takze zpozdeni je tam systemove, ne vyjimecne.
+#   Rozdil mezi p50 a p99 u DFW (16 vs. 205 minut) ukazuje, ze prumer by byl
+#   zavadejici - rozdeleni ma velmi dlouhy pravy ocas. LAX ma nejmene destinaci
+#   (78), ale nejdelsi prumerny let (1265 mil) - je to uzel pro dalkove lety.
+
+
+# ==================================================================
+# Dotaz 5 - Fulltext s tolerance preklepu
+# ==================================================================
+# Zadani:
+#   Uzivatel ve vyhledavaci napsal "Internatinal Airport" s preklepem.
+#   Najdi presto spravna letiste a rovnou je rozdel podle statu.
+
+GET airports/_search
+{
+  "size": 0,
+  "query": {
+    "bool": {
+      "must": [
+        {
+          "match": {
+            "airport_name": {
+              "query": "Internatinal Airport",
+              "fuzziness": "AUTO"
+            }
+          }
+        }
+      ]
+    }
+  },
+  "aggs": {
+    "podle_statu": {
+      "terms": { "field": "state", "size": 5 }
+    }
+  }
+}
+
+# Vystup (celkem 318 shod, top 5 statu):
+#   TX  23
+#   CA  21
+#   AK  19
+#   FL  17
+#   MI  15
+#
+# Vysvetleni:
+#   - match je analyzovany fulltextovy dotaz: dotaz projde stejnym analyzerem
+#     jako indexovany text (standard analyzer - rozdeleni na tokeny, lowercase).
+#   - fuzziness "AUTO" zapne vyhledavani pres Levenshteinovu vzdalenost.
+#     AUTO znamena: slova do 2 znaku presne, 3-5 znaku vzdalenost 1,
+#     delsi slova vzdalenost 2. "Internatinal" (12 znaku) se tak spari
+#     s "International" pres jednu vlozenou litery.
+#   - agregace terms bezi nad stejnou vysledkovou mnozinou jako dotaz, takze
+#     rozpad podle statu se tyka jen nalezenych letist.
+#
+# Interpretace:
+#   I pres preklep dotaz nasel 318 letist. Vysoky pocet je dan tim, ze match
+#   hleda OR pres oba tokeny, takze projdou i letiste, ktera maji v nazvu jen
+#   slovo "Airport". Nejvic jich je v Texasu a Kalifornii, coz odpovida
+#   rozloze a hustote letecke site. Alaska (AK) je na tretim miste prekvapive
+#   vysoko - letecka doprava tam nahrazuje silnicni sit.
+
+
+# ==================================================================
+# Dotaz 6 - ES|QL: celkove zpozdeni podle aerolinky
+# ==================================================================
+# Zadani:
+#   Spocitej pro kazdou vetsi aerolinku prumerny soucet zpozdeni pri odletu
+#   a priletu a nejdelsi uletenou vzdalenost. Vysledek sered od nejhorsiho.
+
+POST /_query
+{
+  "query": """
+    FROM flights
+    | WHERE cancelled == false
+    | EVAL zpozdeni_celkem = departure_delay + arrival_delay
+    | STATS pocet = COUNT(*),
+            prum_zpozdeni = AVG(zpozdeni_celkem),
+            max_vzdalenost = MAX(distance)
+        BY airline
+    | WHERE pocet > 1000
+    | SORT prum_zpozdeni DESC
+    | LIMIT 5
+  """
+}
+
+# Vystup (pocet / prumerne celkove zpozdeni / max vzdalenost / aerolinka):
+#   2195  41.36  1236  MQ
+#   3772  39.21  3784  AA
+#   4142  31.68  1735  OO
+#   3415  28.90  4962  UA
+#   8218  23.62  2329  WN
+#
+# Vysvetleni:
+#   ES|QL je rourovy jazyk, kde kazdy prikaz zpracuje vystup predchoziho:
+#   - FROM urci index.
+#   - WHERE filtruje radky (odpovida bool.filter v Query DSL).
+#   - EVAL vytvori nove odvozene pole primo v dotazu. V Query DSL by to
+#     vyzadovalo runtime field nebo script, protoze soucet dvou poli se
+#     v beznem dotazu udelat neda.
+#   - STATS ... BY je agregace (odpovida terms + metrickym agregacim).
+#   - Druhy WHERE uz filtruje agregovane radky, tedy to, co v Query DSL
+#     dela pipeline agregace bucket_selector.
+#   - SORT a LIMIT radi a orezavaji az vysledek agregace.
+#
+# Porovnani s Query DSL:
+#   Ekvivalent v Query DSL by vypadal takto a je vyrazne delsi:
+#
+#   GET flights/_search
+#   {
+#     "size": 0,
+#     "runtime_mappings": {
+#       "zpozdeni_celkem": {
+#         "type": "double",
+#         "script": "emit(doc['departure_delay'].size()==0 || doc['arrival_delay'].size()==0 ? 0 : doc['departure_delay'].value + doc['arrival_delay'].value)"
+#       }
+#     },
+#     "query": { "bool": { "filter": [ { "term": { "cancelled": false } } ] } },
+#     "aggs": {
+#       "podle_aerolinky": {
+#         "terms": { "field": "airline", "size": 5, "order": { "prum_zpozdeni": "desc" } },
+#         "aggs": {
+#           "prum_zpozdeni": { "avg": { "field": "zpozdeni_celkem" } },
+#           "max_vzdalenost": { "max": { "field": "distance" } },
+#           "jen_velke": {
+#             "bucket_selector": { "buckets_path": { "pocet": "_count" }, "script": "params.pocet > 1000" }
+#           }
+#         }
+#       }
+#     }
+#   }
+#
+#   Rozdily:
+#   - ES|QL potrebuje 8 radku, Query DSL 25 a navic Painless skript
+#     v runtime_mappings, protoze JSON agregace neumi scitat dve pole.
+#   - ES|QL vraci tabulku (columns + values), Query DSL vnoreny JSON strom,
+#     ktery si musi klient rozbalit.
+#   - Query DSL umi vratit i samotne dokumenty (hits) spolu s agregacemi;
+#     ES|QL je ciste tabulkovy a pro fulltextove skorovani se nehodi.
+#   - Poradi je v obou pripadech stejne, ale ES|QL radi az hotovou tabulku,
+#     zatimco terms agregace radi priblizne (muze se lisit pri vysokem poctu
+#     shardu kvuli parametru shard_size).
+#
+# Interpretace:
+#   Poradi odpovida dotazu 1, ale metrika je prisnejsi - scitame zpozdeni pri
+#   odletu i priletu. MQ ztraci v souctu pres 41 minut na let. UA ma nejdelsi
+#   let v datech (4962 mil, pravdepodobne na Havaj), presto si drzi nizsi
+#   zpozdeni nez AA. WN (Southwest) ma nejvic letu (8218) a nejnizsi zpozdeni
+#   z teto petice, coz odpovida jeho modelu kratkych linek s rychlym obratem.
+
+
+# ==================================================================
+# Kontrola rozlozeni dat
+# ==================================================================
+GET _cat/indices?v
+GET _cat/shards?v
+GET _cat/allocation?v
+
+# Vystup GET _cat/indices?v:
+#   health status index    pri rep docs.count store.size
+#   yellow open   airlines   1   1         14     22.7kb
+#   yellow open   flights    1   1      40000     13.8mb
+#   yellow open   airports   1   1        322    240.9kb
+#
+# Vystup GET _cat/shards?v:
+#   index    shard prirep state       docs   store  ip          node
+#   airlines 0     p      STARTED       14  22.9kb  172.22.0.2  elasticsearch
+#   airlines 0     r      UNASSIGNED
+#   airports 0     p      STARTED      322 242.2kb  172.22.0.2  elasticsearch
+#   airports 0     r      UNASSIGNED
+#   flights  0     p      STARTED    40000  13.8mb  172.22.0.2  elasticsearch
+#   flights  0     r      UNASSIGNED
+#
+# Vystup GET _cat/allocation?v:
+#   shards disk.indices disk.used disk.avail disk.total disk.percent node
+#       54       18.4mb    113.6gb   353.6gb    467.3gb           24 elasticsearch
+#        6                                                            UNASSIGNED
+#
+# Interpretace:
+#   Vsechny tri indexy maji 1 primarni shard a 1 repliku. Elasticsearch bezi
+#   na jednom uzlu, takze repliku nema kam umistit - Elasticsearch nikdy
+#   neumisti repliku na stejny uzel jako jeji primarni shard, protoze by
+#   neplnila svuj ucel (vypadek uzlu by znamenal ztratu obou kopii).
+#   Repliky proto zustavaji ve stavu UNASSIGNED a cluster hlasi stav yellow:
+#   vsechna data jsou dostupna (vsechny primarni shardy jsou prirazene),
+#   ale neni zajistena redundance. Pro stav green by bylo nutne bud pridat
+#   druhy uzel Elasticsearch, nebo nastavit number_of_replicas na 0.

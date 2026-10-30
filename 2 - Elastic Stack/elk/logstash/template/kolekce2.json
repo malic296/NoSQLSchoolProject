@@ -1,0 +1,29 @@
+{
+  "index_patterns": ["airports*"],
+  "priority": 200,
+  "template": {
+    "settings": {
+      "number_of_shards": 1,
+      "number_of_replicas": 1,
+      "refresh_interval": "5s"
+    },
+    "mappings": {
+      "dynamic": "strict",
+      "properties": {
+        "@timestamp": { "type": "date" },
+        "source_file": { "type": "keyword" },
+        "iata_code": { "type": "keyword" },
+        "airport_name": {
+          "type": "text",
+          "fields": { "keyword": { "type": "keyword", "ignore_above": 256 } }
+        },
+        "city": { "type": "keyword" },
+        "state": { "type": "keyword" },
+        "country": { "type": "keyword" },
+        "latitude": { "type": "double" },
+        "longitude": { "type": "double" },
+        "location": { "type": "geo_point" }
+      }
+    }
+  }
+}

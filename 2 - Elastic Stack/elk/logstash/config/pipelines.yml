@@ -1,0 +1,17 @@
+- pipeline.id: kolekce1-flights-part1
+  path.config: "/usr/share/logstash/pipeline/kolekce1_soubor1.conf"
+
+- pipeline.id: kolekce1-flights-part2
+  path.config: "/usr/share/logstash/pipeline/kolekce1_soubor2.conf"
+
+- pipeline.id: kolekce2-airports-part1
+  path.config: "/usr/share/logstash/pipeline/kolekce2_soubor1.conf"
+
+- pipeline.id: kolekce2-airports-part2
+  path.config: "/usr/share/logstash/pipeline/kolekce2_soubor2.conf"
+
+- pipeline.id: kolekce3-airlines-part1
+  path.config: "/usr/share/logstash/pipeline/kolekce3_soubor1.conf"
+
+- pipeline.id: kolekce3-airlines-part2
+  path.config: "/usr/share/logstash/pipeline/kolekce3_soubor2.conf"

@@ -1,0 +1,137 @@
+name: elastic-stack
+
+services:
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:${ELASTIC_VERSION}
+    container_name: elasticsearch
+    environment:
+      - node.name=elasticsearch
+      - discovery.type=single-node
+      - ELASTIC_PASSWORD=${ELASTIC_PASSWORD}
+      - ES_JAVA_OPTS=${ES_JAVA_OPTS}
+    mem_limit: ${ES_MEM_LIMIT}
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+    ports:
+      - "${ES_PORT}:9200"
+    volumes:
+      - ./elk/elasticsearch/config/elasticsearch.yml:/usr/share/elasticsearch/config/elasticsearch.yml:ro
+      - es_data:/usr/share/elasticsearch/data
+    networks:
+      - elk
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >
+          curl -fsS -u "elastic:$${ELASTIC_PASSWORD}"
+          "http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=5s"
+      interval: 10s
+      timeout: 10s
+      retries: 30
+      start_period: 30s
+
+  es-setup:
+    image: python:3.13.18-slim
+    container_name: es-setup
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+    environment:
+      - ELASTIC_PASSWORD=${ELASTIC_PASSWORD}
+      - KIBANA_PASSWORD=${KIBANA_PASSWORD}
+      - LOGSTASH_PASSWORD=${LOGSTASH_PASSWORD}
+    volumes:
+      - ./elk/setup:/setup:ro
+    networks:
+      - elk
+    command: ["python", "/setup/es_setup.py"]
+    restart: "no"
+
+  kibana:
+    image: docker.elastic.co/kibana/kibana:${ELASTIC_VERSION}
+    container_name: kibana
+    depends_on:
+      es-setup:
+        condition: service_completed_successfully
+    environment:
+      - ELASTICSEARCH_HOSTS=http://elasticsearch:9200
+      - ELASTICSEARCH_USERNAME=kibana_system
+      - ELASTICSEARCH_PASSWORD=${KIBANA_PASSWORD}
+      - XPACK_ENCRYPTEDSAVEDOBJECTS_ENCRYPTIONKEY=${KIBANA_ENCRYPTION_KEY}
+      - XPACK_REPORTING_ENCRYPTIONKEY=${KIBANA_ENCRYPTION_KEY}
+      - XPACK_SECURITY_ENCRYPTIONKEY=${KIBANA_ENCRYPTION_KEY}
+    mem_limit: ${KIBANA_MEM_LIMIT}
+    ports:
+      - "${KIBANA_PORT}:5601"
+    volumes:
+      - ./elk/kibana/config/kibana.yml:/usr/share/kibana/config/kibana.yml:ro
+    networks:
+      - elk
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >
+          curl -fsS "http://localhost:5601/api/status"
+          | grep -q '"level":"available"'
+      interval: 10s
+      timeout: 10s
+      retries: 60
+      start_period: 60s
+
+  logstash:
+    image: docker.elastic.co/logstash/logstash:${ELASTIC_VERSION}
+    container_name: logstash
+    depends_on:
+      es-setup:
+        condition: service_completed_successfully
+    environment:
+      - LS_JAVA_OPTS=${LS_JAVA_OPTS}
+      - LOGSTASH_PASSWORD=${LOGSTASH_PASSWORD}
+    mem_limit: ${LOGSTASH_MEM_LIMIT}
+    volumes:
+      - ./elk/logstash/config/logstash.yml:/usr/share/logstash/config/logstash.yml:ro
+      - ./elk/logstash/config/pipelines.yml:/usr/share/logstash/config/pipelines.yml:ro
+      - ./elk/logstash/pipeline:/usr/share/logstash/pipeline:ro
+      - ./elk/logstash/template:/usr/share/logstash/template:ro
+      - ./data:/data:ro
+      - ls_data:/usr/share/logstash/data
+    networks:
+      - elk
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >
+          curl -fsS "http://localhost:9600/_node/stats"
+          | grep -q '"status":"green"'
+      interval: 15s
+      timeout: 10s
+      retries: 40
+      start_period: 60s
+
+  kibana-setup:
+    image: python:3.13.18-slim
+    container_name: kibana-setup
+    depends_on:
+      kibana:
+        condition: service_healthy
+      logstash:
+        condition: service_healthy
+    environment:
+      - ELASTIC_PASSWORD=${ELASTIC_PASSWORD}
+    volumes:
+      - ./elk/setup:/setup:ro
+      - ./results:/results:ro
+    networks:
+      - elk
+    command: ["python", "/setup/kibana_setup.py"]
+    restart: "no"
+
+volumes:
+  es_data:
+  ls_data:
+
+networks:
+  elk:
+    driver: bridge

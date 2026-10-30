@@ -1,0 +1,697 @@
+================================================================================
+15 NETRIVIALNICH DOTAZU - APACHE CASSANDRA 5.0.9
+Dataset: Brazilsky e-commerce Olist (orders 99 441, order_items 112 650, products 32 951)
+Keyspace: school_project, NetworkTopologyStrategy {dc1: 3}, 3 uzly, RF=3
+Dotazy 1-3 pracuji s clusterem (distribuce dat, konzistence, vypadek uzlu).
+Kazdy dotaz obsahuje: zadani, presny prikaz, vystup z konzole, vysvetleni a interpretaci.
+
+Pripojeni do konzole:
+  docker compose exec cassandra-1 cqlsh -u cassandra -p "$CASSANDRA_SUPERUSER_PASSWORD"
+================================================================================
+
+
+==================================================================
+Dotaz 1 - Jak jsou objednavky rozlozene po token ringu (CLUSTER)
+==================================================================
+Zadani:
+  Jak Cassandra rozdeluje objednavky mezi tri uzly a jak vypada token, ktery
+  o umisteni rozhoduje?
+
+Prikaz:
+  docker compose exec cassandra-1 nodetool ring school_project
+
+  SELECT token(order_id) AS token_hodnota, order_id, status
+  FROM school_project.orders LIMIT 5;
+
+Vystup:
+  Datacenter: dc1
+  ==========
+  Address      Rack   Status State   Load       Owns      Token
+                                                          9162661749594282969
+  172.21.0.4   rack1  Up     Normal  51.94 MiB  100.00%   -8836510984217388260
+  172.21.0.3   rack1  Up     Normal  51.89 MiB  100.00%   -8533805083846943826
+  172.21.0.2   rack1  Up     Normal  52 MiB     100.00%   -8040562318434676674
+  172.21.0.3   rack1  Up     Normal  51.89 MiB  100.00%   -7484681283517752737
+  172.21.0.2   rack1  Up     Normal  52 MiB     100.00%   -7073198075356141175
+  ... (celkem 48 radku = 3 uzly x 16 vnode tokenu)
+
+   token_hodnota        | order_id                         | status
+  ----------------------+----------------------------------+-----------
+   -9222783253557307334 | 1e5ce0718c723a6d1a6b486ab15ac17e | delivered
+   -9222681938696834398 | 9100fae7ed5a8787b6d4a9e50ffbf273 | delivered
+   -9222544066837826135 | cf8b06e3cb532f6045a05a87af095b50 | delivered
+   -9222541838796735474 | bff04363f492d6a9314326851a1e4991 | delivered
+   -9222541674856535478 | 7ebc5c60f532934ce55b3025203ebe5b | delivered
+  (5 rows)
+
+Vysvetleni:
+  Funkce token() aplikuje na partition key hashovaci funkci Murmur3 a vrati
+  64bitove cislo z rozsahu -2^63 az 2^63-1. Cely tento rozsah tvori "ring".
+  Kazdy uzel vlastni nekolik useku ringu - v nasi konfiguraci 16 (num_tokens: 16),
+  takze 3 uzly maji dohromady 48 useku. Tomu se rika virtualni uzly (vnodes).
+  Vystup nodetool ring vypisuje jeden radek na kazdy token, proto se adresy
+  opakuji a stridaji. Sloupec Owns ukazuje 100 % u kazdeho uzlu, protoze pri
+  RF=3 a trech uzlech drzi kazdy uzel kopii vsech dat.
+  Sloupec Load (~52 MiB na kazdem uzlu) dokazuje, ze data jsou rozlozena rovnomerne.
+
+Interpretace:
+  Vnodes jsou duvod, proc neni nutne resit rucni rozdeleni dat. Kdyz pridame
+  ctvrty uzel, prevezme si cast ze vsech tri stavajicich uzlu najednou, protoze
+  jeho tokeny se vlozi na nahodna mista ringu. Dale je videt, ze objednavky
+  vlozene za sebou maji zcela nesouvisejici tokeny - hash rozbije puvodni
+  poradi a tim zabrani vzniku hotspotu, kdy by vsechny nove objednavky
+  padaly na jeden uzel.
+
+
+==================================================================
+Dotaz 2 - Kolik stoji silnejsi konzistence (CLUSTER, PACELC)
+==================================================================
+Zadani:
+  O kolik se prodlouzi doba odezvy stejneho dotazu, kdyz misto odpovedi
+  jedne repliky vyzadujeme shodu vetsiny, respektive vsech tri replik?
+
+Prikaz:
+  CONSISTENCY ONE;
+  TRACING ON;
+  SELECT order_id, status FROM school_project.orders
+  WHERE order_id = '1e5ce0718c723a6d1a6b486ab15ac17e';
+
+  CONSISTENCY QUORUM;
+  SELECT order_id, status FROM school_project.orders
+  WHERE order_id = '1e5ce0718c723a6d1a6b486ab15ac17e';
+
+  CONSISTENCY ALL;
+  SELECT order_id, status FROM school_project.orders
+  WHERE order_id = '1e5ce0718c723a6d1a6b486ab15ac17e';
+
+Vystup (z radku "Request complete" v tracingu, sloupec source_elapsed v mikrosekundach):
+  Consistency level set to ONE.
+   order_id                         | status
+   1e5ce0718c723a6d1a6b486ab15ac17e | delivered
+  Request complete ... |          4044
+
+  Consistency level set to QUORUM.
+   1e5ce0718c723a6d1a6b486ab15ac17e | delivered
+  Request complete ... |          4499
+
+  Consistency level set to ALL.
+   1e5ce0718c723a6d1a6b486ab15ac17e | delivered
+  Request complete ... |          8674
+
+Vysvetleni:
+  CONSISTENCY urcuje, kolik replik musi koordinatorovi potvrdit odpoved, nez
+  vrati vysledek klientovi. Pri RF=3 plati: ONE = 1 replika, QUORUM = 2 repliky
+  (RF/2 + 1), ALL = 3 repliky. TRACING ON zapne zaznam vsech kroku dotazu;
+  radek "Request complete" obsahuje celkovy cas na strane koordinatoru.
+
+Interpretace:
+  ONE 4 044 us, QUORUM 4 499 us, ALL 8 674 us. Prechod z ONE na QUORUM stoji
+  jen ~11 % navic, protoze koordinator oslovi repliky paralelne a ceka na tu
+  druhou nejrychlejsi. Prechod na ALL ale cas zdvojnasobi, protoze se ceka
+  na nejpomalejsi ze tri uzlu - tzv. tail latency.
+  Presne tohle je vetev "Else" z PACELC: bez vypadku site volime mezi latenci
+  a konzistenci. Nase nasazeni je PA/EL - vychozi ONE davame prednost latenci.
+  Pro operace, kde nesmime cist zastarala data (napr. kontrola stavu platby),
+  prepneme konkretni dotaz na QUORUM; cena je podle mereni mala.
+  ALL se v produkci nehodi, protoze krome latence znamena nulovou toleranci
+  vypadku (viz dotaz 3).
+
+
+==================================================================
+Dotaz 3 - Chovani clusteru pri vypadku uzlu (CLUSTER)
+==================================================================
+Zadani:
+  Co se stane se cteni a zapisy, kdyz vypadne jeden ze tri uzlu, a jak se
+  cluster zotavi po jeho navratu?
+
+Prikaz (v uvedenem poradi):
+  1) docker compose exec cassandra-1 nodetool status school_project
+  2) CONSISTENCY QUORUM;
+     SELECT order_id, status FROM school_project.orders
+     WHERE order_id = '1e5ce0718c723a6d1a6b486ab15ac17e';
+  3) docker compose stop cassandra-2
+  4) docker compose exec cassandra-1 nodetool status school_project
+  5) CONSISTENCY QUORUM; SELECT ... (stejny SELECT)
+  6) CONSISTENCY ALL;    SELECT ... (stejny SELECT)
+  7) CONSISTENCY QUORUM;
+     UPDATE school_project.orders SET status = 'shipped'
+     WHERE order_id = '1e5ce0718c723a6d1a6b486ab15ac17e';
+     SELECT ...
+  8) docker compose start cassandra-2
+  9) docker compose exec cassandra-1 nodetool status school_project
+ 10) CONSISTENCY ALL; SELECT ...
+
+Vystup:
+  1) pred vypadkem
+     UN  172.21.0.4  51.94 MiB  16  100.0%  28ca5e05-... rack1
+     UN  172.21.0.3  51.89 MiB  16  100.0%  e90c3068-... rack1
+     UN  172.21.0.2  52 MiB     16  100.0%  e3fc98a3-... rack1
+
+  2) 1e5ce0718c723a6d1a6b486ab15ac17e | delivered     -> OK
+
+  3) Container cassandra-2  Stopped
+
+  4) behem vypadku
+     UN  172.21.0.4  51.94 MiB  16  100.0%  28ca5e05-... rack1
+     DN  172.21.0.3  51.89 MiB  16  100.0%  e90c3068-... rack1
+     UN  172.21.0.2  52 MiB     16  100.0%  e3fc98a3-... rack1
+
+  5) 1e5ce0718c723a6d1a6b486ab15ac17e | delivered     -> OK i pri vypadku
+
+  6) NoHostAvailable: Unavailable('Error from server: code=1000
+     [Unavailable exception] message="Cannot achieve consistency level ALL"
+     info={'consistency': 'ALL', 'required_replicas': 3, 'alive_replicas': 2}')
+
+  7) 1e5ce0718c723a6d1a6b486ab15ac17e | shipped       -> zapis prosel
+
+  8) Container cassandra-2  Started
+
+  9) po obnoveni
+     UN  172.21.0.4  51.94 MiB  16  100.0%  28ca5e05-... rack1
+     UN  172.21.0.3  52.01 MiB  16  100.0%  e90c3068-... rack1
+     UN  172.21.0.2  52 MiB     16  100.0%  e3fc98a3-... rack1
+
+ 10) 1e5ce0718c723a6d1a6b486ab15ac17e | shipped       -> vsechny 3 repliky se shoduji
+
+Vysvetleni:
+  nodetool status oznacuje stav dvojpismenne: prvni pismeno U/D (Up/Down),
+  druhe N/J/L/M (Normal/Joining/Leaving/Moving). Po zastaveni kontejneru
+  oznaci gossip protokol uzel jako DN behem nekolika sekund.
+  Pri QUORUM staci 2 ze 3 replik, proto cteni i zapisy pokracuji bez chyby.
+  Pri ALL chybi jedna replika a Cassandra vrati chybu Unavailable jeste
+  predtim, nez dotaz vubec odesle - vidime to na poli alive_replicas: 2.
+  Zapis provedeny behem vypadku ulozi koordinator krome dvou zivych replik
+  take jako "hint" (hinted handoff) urceny pro chybejici uzel. Po jeho navratu
+  se hint behem max_hint_window (3 hodiny) prehraje. Druhou pojistkou je
+  read repair, ktery pri cteni na QUORUM/ALL porovna digesty replik a tisi
+  rozdily opravi.
+
+Interpretace:
+  Cluster je podle CAP teoremu AP: pri ztrate uzlu obetuje striktni konzistenci,
+  ale zustava dostupny pro cteni i zapis. Hodnota 'shipped' zapsana behem
+  vypadku je po obnoveni videt i pri CONSISTENCY ALL, cimz je dolozeno, ze
+  se chybejici replika dosynchronizovala.
+  Pri vypadku dvou uzlu ze tri by QUORUM (potreba 2 repliky) take selhal
+  a pouzitelna by zustala jen uroven ONE. Moznosti reseni jsou: pridat uzly
+  a zvysit RF, rozlozit uzly do vice racku/datovych center
+  (NetworkTopologyStrategy to umoznuje bez zmeny aplikace), nebo pro kriticke
+  zapisy pouzit LOCAL_QUORUM a smirit se s nizsi zarukou.
+  Poznamka: aby prihlaseni fungovalo i pri vypadku, ma keyspace system_auth
+  take RF=3 (nastavuje init skript). S vychozim RF=1 by se pri vypadku
+  "spravneho" uzlu nesel nikdo prihlasit.
+
+
+==================================================================
+Dotaz 4 - POVINNE POROVNANI, cast A: cteni pres SAI index
+==================================================================
+Zadani:
+  Najdi stornovane objednavky, kdyz mame k dispozici pouze sekundarni index
+  nad sloupcem status (partition key je order_id).
+
+Prikaz:
+  TRACING ON;
+  SELECT order_id, status, purchase_timestamp FROM school_project.orders
+  WHERE status = 'canceled' LIMIT 3;
+
+Vystup:
+   order_id                         | status   | purchase_timestamp
+  ----------------------------------+----------+---------------------------------
+   e834a6d9d3cea0c687c250fc654a0232 | canceled | 2018-04-25 16:48:12.000000+0000
+   c4fe474b612c47a9371f3404c98aa380 | canceled | 2017-10-23 16:31:25.000000+0000
+   c0341f028a07cb3196e3bf4e850066bb | canceled | 2017-03-23 17:21:23.000000+0000
+  (3 rows)
+
+  Tracing session: c8ffcdb0-d491-11f1-803d-07f56fedc645
+  Request complete | 2026-10-30 18:43:23.342831 | 172.21.0.2 | 66831 | 127.0.0.1
+
+Vysvetleni:
+  Index orders_status_sai je typu Storage-Attached Index (SAI). SAI je ulozen
+  vedle SSTable daneho uzlu, takze je vzdy jen lokalni - obsahuje informace
+  o radcich, ktere lezi na tomto uzlu, ne o celem clusteru.
+  Protoze dotaz neobsahuje partition key, koordinator nevi, na kterem uzlu
+  stornovane objednavky lezi, a musi se zeptat vsech uzlu v ringu
+  (scatter-gather). Kazdy uzel prohleda svuj lokalni SAI, vrati kandidaty
+  a koordinator vysledky slouci.
+
+Interpretace:
+  Dotaz trval 66 831 us. Cislo je vysoke prave kvuli scatter-gather: cena roste
+  s poctem uzlu, protoze vzdy musime oslovit cely cluster. SAI je tedy skvely
+  na zuzeni vyberu uvnitr jedne partition nebo na ad-hoc analyzu, ale jako
+  zaklad casto volaneho dotazu v produkci se nehodi. Reseni ukazuje dotaz 5.
+
+
+==================================================================
+Dotaz 5 - POVINNE POROVNANI, cast B: denormalizovana tabulka
+==================================================================
+Zadani:
+  Stejna otazka jako v dotazu 4, ale nad tabulkou navrzenou primo pro tento
+  pristupovy vzor. O kolik je rychlejsi?
+
+Prikaz:
+  TRACING ON;
+  SELECT order_id, status, purchase_timestamp FROM school_project.orders_by_status
+  WHERE status = 'canceled' LIMIT 3;
+
+Vystup:
+   order_id                         | status   | purchase_timestamp
+  ----------------------------------+----------+---------------------------------
+   10a045cdf6a5650c21e9cfeb60384c16 | canceled | 2018-10-17 17:30:18.000000+0000
+   b059ee4de278302d550a3035c4cdb740 | canceled | 2018-10-16 20:16:02.000000+0000
+   a2ac6dad85cf8af5b0afb510a240fe8c | canceled | 2018-10-03 18:55:29.000000+0000
+  (3 rows)
+
+  Tracing session: c9612790-d491-11f1-803d-07f56fedc645
+  Request complete | 2026-10-30 18:43:23.918214 | 172.21.0.2 | 5214 | 127.0.0.1
+
+Vysvetleni:
+  Tabulka orders_by_status ma PRIMARY KEY (status, purchase_timestamp, order_id)
+  s CLUSTERING ORDER BY (purchase_timestamp DESC). Status je tedy partition key,
+  takze koordinator z nej spocita token a posle dotaz primo na uzly, ktere
+  danou partition vlastni. Zadny scatter-gather neprobiha.
+  Tabulku plni soucasne s tabulkou orders inicializacni skript (dual write) -
+  v Cassandre je zcela bezne ulozit stejna data vickrat v ruznych tvarech.
+
+Interpretace:
+  5 214 us proti 66 831 us, tedy zhruba 13x rychlejsi pri uplne stejne otazce.
+  To je podstata navrhu "query-first": model se navrhuje podle dotazu, ne podle
+  entit. Cena je dvojnasobek mista na disku a nutnost udrzovat obe tabulky
+  konzistentni na strane aplikace.
+  Vedlejsi zjisteni: dotaz 4 a 5 vraci jine objednavky. V tabulce orders
+  je poradi dano tokenem (nahodne), v orders_by_status je dano clustering
+  sloupcem, takze dostaneme nejnovejsi storna. Tabulka ma ale jen 8 partitions
+  (osm hodnot statusu) a partition 'delivered' obsahuje pres 96 000 radku -
+  u vetsiho datasetu by bylo nutne klic rozsirit napr. na ((status, rok_mesic)),
+  aby partition nerostly bez omezeni.
+
+
+==================================================================
+Dotaz 6 - Materialized view misto druheho zapisu
+==================================================================
+Zadani:
+  Vypis produkty v kategorii parfemerie, i kdyz puvodni tabulka ma jako
+  partition key product_id.
+
+Prikaz:
+  SELECT category_name, product_id, weight_g, photos_qty
+  FROM school_project.products_by_category
+  WHERE category_name = 'perfumaria' LIMIT 4;
+
+Vystup:
+   category_name | product_id                       | weight_g | photos_qty
+  ---------------+----------------------------------+----------+------------
+      perfumaria | 00066f42aeeb9f3007548bb9d3f33c38 |      300 |          6
+      perfumaria | 005030ef108f58b46b78116f754d8d38 |       50 |          1
+      perfumaria | 009c09f439988bc06a93d6b8186dce73 |      150 |          3
+      perfumaria | 00baba5b58e274d0332a0c8a0a66f877 |      200 |          4
+  (4 rows)
+
+Vysvetleni:
+  Materialized view products_by_category je stejna data jako tabulka products,
+  ale s jinym primarnim klicem: PRIMARY KEY (category_name, product_id).
+  Rozdil proti dotazu 5 je v tom, kdo kopii udrzuje. U orders_by_status to dela
+  aplikace (dual write), u MV to dela sama databaze - pri kazdem zapisu do
+  products precte puvodni radek a dopocita zmenu ve view.
+  MV je v Cassandre 5.0 vedena jako experimentalni funkce a musi se povolit
+  volbou materialized_views_enabled v cassandra.yaml (viz config/cassandra.yaml).
+
+Interpretace:
+  Vysledek je serazeny podle product_id, protoze to je clustering sloupec.
+  Vyhoda MV je, ze aplikace nemuze zapomenout zapsat do druhe tabulky.
+  Nevyhoda je rezie: kazdy zapis do products znamena cteni pred zapisem
+  a zapis do view, takze propustnost zapisu klesa. MV take neni plne
+  konzistentni - view se aktualizuje asynchronne, takze kratce po zapisu
+  muze vratit stara data. Proto je pro nejvytizenejsi cestu (dotaz 5)
+  zvolen dual write a MV je pouzito jen pro ciselnik produktu, kde je
+  pomer cteni/zapisu zcela jiny.
+
+
+==================================================================
+Dotaz 7 - Vlastni funkce (UDF) prepocet meny
+==================================================================
+Zadani:
+  Prepocti cenu dopravy z brazilskych realu na ceske koruny primo v databazi,
+  at aplikace nemusi tahnout data po siti.
+
+Prikaz:
+  SELECT order_id, order_item_id, freight_value,
+         school_project.brl_to_czk(freight_value) AS freight_czk
+  FROM school_project.order_items
+  WHERE order_id = '1e5ce0718c723a6d1a6b486ab15ac17e';
+
+Vystup:
+   order_id                         | order_item_id | freight_value | freight_czk
+  ----------------------------------+---------------+---------------+-------------
+   1e5ce0718c723a6d1a6b486ab15ac17e |             1 |         98.02 |     524.407
+  (1 rows)
+
+Vysvetleni:
+  Funkce je vytvorena inicializacnim skriptem:
+    CREATE OR REPLACE FUNCTION brl_to_czk(amount double)
+    CALLED ON NULL INPUT RETURNS double LANGUAGE java
+    AS 'return amount == null ? null : Double.valueOf(amount.doubleValue() * 5.35);'
+  CALLED ON NULL INPUT znamena, ze se funkce zavola i pro NULL hodnotu a osetrime
+  ji sami (alternativa RETURNS NULL ON NULL INPUT by NULL vratila rovnou).
+  Kod se zkompiluje na kazdem uzlu a bezi uvnitr JVM Cassandry.
+  Uzivatelske funkce jsou ve vychozim stavu vypnute; zapina je volba
+  user_defined_functions_enabled v cassandra.yaml.
+  Bezpecnostni dopad: UDF bezi ve stejne JVM jako databaze, takze chybna nebo
+  skodliva funkce muze uzel zpomalit nebo shodit. Cassandra to tlumi limity
+  user_defined_functions_warn_timeout (500 ms) a _fail_timeout (1500 ms)
+  a politikou user_function_timeout_policy: die. Pravo vytvaret funkce ma
+  v nasem reseni pouze superuzivatel, aplikacni role ma jen EXECUTE.
+
+Interpretace:
+  98,02 BRL odpovida 524,41 Kc. Vypocet probehl na uzlu, klient dostal rovnou
+  prepoctenou hodnotu. U jednoho radku je to jedno, ale u reportu nad statisici
+  radku to setri prenos i CPU na strane aplikace.
+
+
+==================================================================
+Dotaz 8 - Vlastni agregace (UDA) prumer nad materialized view
+==================================================================
+Zadani:
+  Jaka je prumerna hmotnost produktu v kategorii parfemerie a kolik takovych
+  produktu je? Prumer spocitej vlastni agregacni funkci.
+
+Prikaz:
+  SELECT school_project.avg_price(weight_g) AS prumerna_vaha, count(*) AS pocet
+  FROM school_project.products_by_category
+  WHERE category_name = 'perfumaria';
+
+Vystup:
+   prumerna_vaha | pocet
+  ---------------+-------
+       529.25691 |   868
+  (1 rows)
+
+Vysvetleni:
+  UDA se sklada ze tri casti, ktere vytvari init skript:
+    avg_state(state tuple<int,double>, value double)  - stavova funkce, pro kazdy
+        radek zvysi citac a pricte hodnotu; vraci novy stav
+    avg_final(state tuple<int,double>)                - finalni funkce, vydeli
+        soucet poctem
+    CREATE AGGREGATE avg_price(double) SFUNC avg_state STYPE tuple<int,double>
+        FINALFUNC avg_final INITCOND (0, 0.0)
+  INITCOND je pocatecni stav. Cassandra protahne vsechny radky partition
+  stavovou funkci a na konci zavola finalni funkci. Agregace bezi na
+  koordinatorovi, tedy az nad slouceni dat z replik.
+  Dotaz je omezen na jednu partition (category_name), takze nejde o drahy
+  full scan.
+
+Interpretace:
+  868 produktu v kategorii ma prumernou hmotnost 529 g. UDA ukazuje, ze
+  Cassandra umi i vlastni agregace, ale podstatne je omezeni: agregace se
+  pocita na jednom uzlu a nad daty jedne partition. Cassandra neni analyticky
+  engine - pro agregace pres cely dataset by se pouzil Spark nebo by se
+  prubezne hodnoty predpocitavaly do counter tabulky.
+
+
+==================================================================
+Dotaz 9 - Clustering sloupce a razeni na disku
+==================================================================
+Zadani:
+  Vypis polozky jedne objednavky od posledni k prvni.
+
+Prikaz:
+  SELECT order_item_id, product_id, price, freight_value
+  FROM school_project.order_items
+  WHERE order_id = 'a4f79d60f934a1fdc35b009f9415a8b3'
+  ORDER BY order_item_id DESC;
+
+Vystup:
+   order_item_id | product_id                       | price | freight_value
+  ---------------+----------------------------------+-------+---------------
+               6 | 8eae309a711208a0e5e41e110cddb1ee |  20.5 |         22.93
+               5 | 8eae309a711208a0e5e41e110cddb1ee |  20.5 |         22.93
+               4 | 8eae309a711208a0e5e41e110cddb1ee |  20.5 |         22.93
+               3 | 8eae309a711208a0e5e41e110cddb1ee |  20.5 |         22.93
+               2 | 8eae309a711208a0e5e41e110cddb1ee |  20.5 |         22.93
+               1 | 8eae309a711208a0e5e41e110cddb1ee |  20.5 |         22.93
+  (6 rows)
+
+Vysvetleni:
+  Tabulka ma PRIMARY KEY (order_id, order_item_id). order_id je partition key,
+  order_item_id je clustering sloupec. Vsechny radky jedne objednavky proto lezi
+  fyzicky vedle sebe v jedne SSTable a jsou na disku ulozene serazene podle
+  order_item_id vzestupne (CLUSTERING ORDER BY ... ASC).
+  ORDER BY DESC neznamena trideni v pameti - Cassandra jen cte stejny souvisly
+  blok pozpatku. Proto je ORDER BY povoleno vyhradne nad clustering sloupci
+  a jen ve smeru, ktery odpovida definici tabulky (nebo presne opacnem).
+
+Interpretace:
+  Sest polozek se stejnym produktem znamena, ze zakaznik koupil 6 kusu;
+  Olist modeluje mnozstvi jako samostatne radky. Pro aplikaci je podstatne,
+  ze nacteni celeho kosiku je jedno sekvencni cteni z jednoho uzlu, bez ohledu
+  na to, jak velka je cela tabulka. To je duvod, proc je Cassandra silna
+  na casove rady a detaily entit.
+
+
+==================================================================
+Dotaz 10 - SAI nad ciselnym sloupcem (rozsahovy dotaz)
+==================================================================
+Zadani:
+  Ktere polozky v celem e-shopu stály vic nez 6 000 BRL?
+
+Prikaz:
+  SELECT order_id, order_item_id, price FROM school_project.order_items
+  WHERE price > 6000.0 LIMIT 5;
+
+Vystup:
+   order_id                         | order_item_id | price
+  ----------------------------------+---------------+-------
+   f5136e38d1a14a4dbd87dff67da82701 |             1 |  6499
+   fefacc66af859508bf1a7934eab1e97f |             1 |  6729
+   0812eb902a67711a1cb742b3cdaa65ae |             1 |  6735
+  (3 rows)
+
+Vysvetleni:
+  Index order_items_price_sai je SAI nad sloupcem typu double. Na rozdil od
+  starsich sekundarnich indexu umi SAI i rozsahove dotazy (>, <, >=, <=),
+  protoze hodnoty uklada v setridene strukture (kd-tree pro cisla),
+  ne jen jako hash. Proto zde neni potreba ALLOW FILTERING - porovnej s dotazem 11.
+  Dotaz opet neobsahuje partition key, takze jde o scatter-gather pres cely
+  cluster, stejne jako u dotazu 4.
+
+Interpretace:
+  V celem datasetu jsou jen tri polozky drazsi nez 6 000 BRL, nejdrazsi za
+  6 735 BRL. Nizka selektivita je presne pripad, kde SAI dava smysl: vysledek
+  je maly, takze scatter-gather neprenese po siti velky objem dat.
+  Kdyby podminka vracela desitky tisic radku, byl by vhodnejsi model
+  s predpocitanymi cenovymi pasmy jako partition key.
+
+
+==================================================================
+Dotaz 11 - ALLOW FILTERING jako protiklad indexu
+==================================================================
+Zadani:
+  Najdi tezke parfemy (nad 3 kg) a ukaz, proc Cassandra takovy dotaz
+  bez explicitniho souhlasu odmitne.
+
+Prikaz:
+  SELECT product_id, category_name, weight_g FROM school_project.products
+  WHERE category_name = 'perfumaria' AND weight_g > 3000 LIMIT 4 ALLOW FILTERING;
+
+Vystup:
+   product_id                       | category_name | weight_g
+  ----------------------------------+---------------+----------
+   2800a94a39d630f1713089675b8350a9 |    perfumaria |     5750
+   d6c69817b519edddbf1b289631b7160e |    perfumaria |     4800
+   6a6ac21bea0794ba578bd5614699dcf3 |    perfumaria |     7650
+   50847e645fcb3d38dee50e39e4c68c22 |    perfumaria |    16050
+  (4 rows)
+
+Vysvetleni:
+  Nad category_name existuje SAI (products_category_sai), nad weight_g ne.
+  Cassandra tedy umi pres index najit vsechny parfemy, ale podminku na hmotnost
+  uz musi vyhodnotit tak, ze kazdy nalezeny radek nacte a porovna.
+  Bez klauzule ALLOW FILTERING dotaz skonci chybou - databaze zasadne odmita
+  dotazy, u kterych nedokaze predem odhadnout, kolik dat bude muset precist.
+  ALLOW FILTERING je vedome prohlaseni "vim, co delam".
+
+Interpretace:
+  Dotaz vratil ctyri produkty, nejtezsi 16 kg. Rozdil proti dotazu 10 je
+  zasadni: tam SAI vyresil celou podminku, tady index jen zuzi vyber a zbytek
+  se filtruje linearne. V produkci by se to resilo bud druhym SAI nad weight_g,
+  nebo tabulkou s klicem ((category_name), weight_g, product_id), kde by byla
+  hmotnost clustering sloupcem a rozsahovy dotaz by byl sekvencnim ctenim.
+  ALLOW FILTERING je prijatelne pro jednorazovou analyzu, ne pro aplikacni kod.
+
+
+==================================================================
+Dotaz 12 - Strankovani pres token ranges
+==================================================================
+Zadani:
+  Jak bezpecne projit celou tabulku objednavek po castech, aniz by se
+  koordinator zahltil?
+
+Prikaz:
+  SELECT token(order_id) AS token_hodnota, order_id, status
+  FROM school_project.orders
+  WHERE token(order_id) > 8000000000000000000 LIMIT 4;
+
+Vystup:
+   token_hodnota       | order_id                         | status
+  ---------------------+----------------------------------+-----------
+   8000134504456536096 | 4c7af4d4c1b4a92702a56aa95db27178 | delivered
+   8000338901852726366 | 5d3600123565a48b65ad1ae42b48ae9e | delivered
+   8000491492911022021 | d9e85a628a68f162d46b273ae52d0119 | delivered
+   8000532875812557884 | dab1208f2886c43e8bd155b40523d343 | delivered
+  (4 rows)
+
+Vysvetleni:
+  Na partition key nelze pouzit operatory < a >, protoze poradi klicu nema
+  zadny vztah k poradi tokenu. Lze je ale pouzit na samotny token.
+  Dotaz se tak omezi na konkretni vysek ringu, ktery vlastni jen nekolik uzlu.
+  Opakovanim s posouvanim dolni meze (posledni vraceny token) projdeme
+  celou tabulku. Presne takto cte Cassandru Spark konektor: rozdeli ring
+  na useky a kazdy zpracuje paralelne na uzlu, ktery data lokalne vlastni.
+
+Interpretace:
+  Vysledek potvrzuje, ze radky jsou ulozene serazene podle tokenu, ne podle
+  order_id - tokeny rostou, order_id jsou nahodna. Prosty SELECT * bez omezeni
+  by donutil koordinatora sbirat data ze vsech uzlu najednou a drzet je
+  v pameti. Token range scan je jediny skalovatelny zpusob, jak nad Cassandrou
+  delat davkove zpracovani.
+
+
+==================================================================
+Dotaz 13 - Lightweight transaction (podminecny zapis)
+==================================================================
+Zadani:
+  Zmen stav objednavky na 'shipped', ale jen pokud je skutecne jeste
+  'delivered'. Co se stane, kdyz stejny prikaz pusti dva procesy soucasne?
+
+Prikaz:
+  UPDATE school_project.orders SET status = 'shipped'
+  WHERE order_id = '9100fae7ed5a8787b6d4a9e50ffbf273' IF status = 'delivered';
+
+  (stejny prikaz podruhe)
+
+  UPDATE school_project.orders SET status = 'delivered'
+  WHERE order_id = '9100fae7ed5a8787b6d4a9e50ffbf273' IF status = 'shipped';
+
+Vystup:
+   prvni pokus:
+    [applied]
+   -----------
+         True
+
+   druhy pokus:
+    [applied] | status
+   -----------+---------
+        False | shipped
+
+   navraceni puvodniho stavu:
+    [applied]
+   -----------
+         True
+
+Vysvetleni:
+  Klauzule IF spusti lightweight transaction. Cassandra pro ni pouzije
+  protokol Paxos ve ctyrech fazich (prepare, read, propose, commit),
+  ktere vyzaduji QUORUM replik v kazdem kole. Zajisti tim linearizovatelnost:
+  mezi overenim podminky a zapisem nemuze nikdo jiny hodnotu zmenit.
+  Kdyz podminka neplati, Cassandra zapis neprovede a navic vrati aktualni
+  hodnotu sloupce - proto ma druhy vystup sloupec status navic.
+
+Interpretace:
+  Druhy pokus vratil False a ukazal, ze stav uz je 'shipped'. Presne tohle
+  chrani pred souběhem - napr. aby dva pracovnici skladu neexpedovali jednu
+  objednavku dvakrat.
+  Cena je vysoka: misto jednoho kola komunikace probehnou ctyri, takze latence
+  roste zhruba 4x oproti beznemu zapisu (porovnej s dotazem 2). LWT se proto
+  pouziva jen tam, kde je souběh skutecne mozny, ne plosne.
+  Zaroven je to jedina operace, kde se nase jinak AP nasazeni chova jako CP -
+  pri ztrate QUORUM by LWT selhala, zatimco bezny zapis by prosel.
+
+
+==================================================================
+Dotaz 14 - TTL pro docasna data (nakupni kosik)
+==================================================================
+Zadani:
+  Vloz polozku do nakupniho kosiku, ktera ma sama zmizet po dvou minutach,
+  a over, ze se zbyvajici cas opravdu odpocitava.
+
+Prikaz:
+  INSERT INTO school_project.cart_sessions (customer_id, product_id, quantity, added_at)
+  VALUES ('demo-zakaznik', '43267ceb81c34b7d49decd624671ccfa', 2, toTimestamp(now()))
+  USING TTL 120;
+
+  SELECT customer_id, product_id, quantity, TTL(quantity) AS zbyva_sekund
+  FROM school_project.cart_sessions WHERE customer_id = 'demo-zakaznik';
+
+  (po 12 sekundach stejny SELECT)
+
+Vystup:
+   customer_id   | product_id                       | quantity | zbyva_sekund
+  ---------------+----------------------------------+----------+--------------
+   demo-zakaznik | 43267ceb81c34b7d49decd624671ccfa |        2 |          120
+  (1 rows)
+
+   customer_id   | product_id                       | quantity | zbyva_sekund
+  ---------------+----------------------------------+----------+--------------
+   demo-zakaznik | 43267ceb81c34b7d49decd624671ccfa |        2 |          107
+  (1 rows)
+
+Vysvetleni:
+  USING TTL nastavi dobu zivota v sekundach pro vsechny zapisovane bunky.
+  Funkce TTL(sloupec) vrati zbyvajici cas. Po vyprseni se bunka nesmaze
+  okamzite - Cassandra ji oznaci tombstonem a fyzicky odstrani az pri
+  nasledujici kompakci, nejdrive po uplynuti gc_grace_seconds (vychozi 10 dni).
+  Dulezite je, ze TTL se nastavuje na urovni bunky, ne radku: lze tak nechat
+  expirovat jen nektere sloupce.
+
+Interpretace:
+  Po 12 sekundach zbyva 107 sekund, odpocet tedy funguje. Pro docasna data
+  (kosiky, relace, cache, dočasne tokeny) to znamena, ze neni potreba zadny
+  externi uklizeci proces. Pozor na odvracenou stranu: velke mnozstvi
+  expirovanych bunek vytvari tombstony, ktere zpomaluji cteni. Pro masivni
+  TTL data se proto pouziva kompakcni strategie TimeWindowCompactionStrategy,
+  ktera zahodi cele SSTable najednou.
+
+
+==================================================================
+Dotaz 15 - Vestavene agregace nad jednou partition
+==================================================================
+Zadani:
+  Spocitej pro konkretni objednavku pocet polozek, celkovou cenu zbozi
+  a celkove naklady na dopravu.
+
+Prikaz:
+  SELECT order_id, count(*) AS polozek, sum(price) AS cena_celkem,
+         sum(freight_value) AS doprava_celkem
+  FROM school_project.order_items
+  WHERE order_id = '58e7140d9d368a70076dc999a7a7bf85'
+  GROUP BY order_id;
+
+Vystup:
+   order_id                         | polozek | cena_celkem | doprava_celkem
+  ----------------------------------+---------+-------------+----------------
+   58e7140d9d368a70076dc999a7a7bf85 |       6 |      179.94 |          56.04
+  (1 rows)
+
+Vysvetleni:
+  GROUP BY je v Cassandre povoleno pouze nad prefixem primarniho klice -
+  zde nad celym partition key. Databaze proto nemusi nic prehazovat mezi uzly:
+  vsechny radky lezi v jedne partition na jednom uzlu, prectou se sekvencne
+  a agregacni funkce (count, sum) se aplikuji za behu.
+  Na rozdil od dotazu 8 jde o vestavene funkce, ne o UDA.
+
+Interpretace:
+  Objednavka ma 6 polozek za 179,94 BRL a doprava stoji 56,04 BRL, tedy
+  pres 31 % hodnoty zbozi - u levneho zbozi tvori doprava podstatnou cast ceny.
+  Dotaz zaroven ukazuje hranici Cassandry: stejny vypocet pres vsechny
+  objednavky najednou by vyzadoval GROUP BY bez partition key, coz databaze
+  neumi efektivne. Takove reporty se v praxi resi bud predpocitanymi
+  souhrnnymi tabulkami plnenymi pri zapisu, nebo externim enginem (Spark).
+
+
+==================================================================
+Kontrolni skript
+==================================================================
+  docker compose exec cassandra-1 python3 /scripts/check.py
+
+Vypise stav clusteru (nodetool status), informace o clusteru a replikaci,
+rozlozeni vnode tokenu, pocty zaznamu v celem clusteru, velikost dat na
+jednotlivych uzlech (system_views.disk_usage), pocet partitions na uzlu
+(nodetool tablestats) a prehled roli a opravneni.
