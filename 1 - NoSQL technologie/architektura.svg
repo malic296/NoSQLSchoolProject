@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="950" height="412" viewBox="0 0 950 412" role="img" aria-labelledby="title desc">
+  <title id="title">Olist – cluster Apache Cassandra</title>
+  <desc id="desc">Init čte tři CSV a zasílá CQL do clusteru o třech rovnocenných uzlech. Každý uzel má vlastní datový svazek.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="7" markerHeight="7" refX="6" refY="3" orient="auto-start-reverse"><path d="M0 0L6 3L0 6Z" fill="#246a70"/></marker>
+    <style>text{font:16px sans-serif;fill:#143445;text-anchor:middle}.b{font-weight:bold}rect{rx:9;stroke:#82a8b7;fill:white}.link{stroke:#246a70;stroke-width:2;fill:none;marker-end:url(#arrow)}.both{marker-start:url(#arrow)}</style>
+  </defs>
+  <rect x="1" y="1" width="948" height="410" style="fill:#f4f8fa"/>
+  <rect x="26" y="22" width="240" height="55"/><text x="146" y="55">Klient · localhost:9042</text>
+  <rect x="355" y="22" width="240" height="55"/><text class="b" x="475" y="46">cassandra-init</text><text x="475" y="66">Python · LOCAL_QUORUM</text>
+  <rect x="684" y="22" width="240" height="55"/><text x="804" y="55">3 CSV · Olist</text>
+  <rect x="16" y="127" width="918" height="163" style="fill:#dcefeb"/>
+  <text class="b" x="475" y="157">SchoolCluster · dc1 / rack1 · school_project · RF = 3</text>
+  <path class="link" d="M684 50H595"/><path class="link" d="M146 77V184"/><path class="link" d="M475 77V112H804V184"/>
+  <text x="646" y="103">CQL → libovolný uzel</text>
+  <g id="node">
+    <rect x="36" y="184" width="220" height="72"/><text class="b" x="146" y="212">cassandra-1</text><text x="146" y="237">16 tokenů · kopie dat</text>
+    <path class="link" d="M146 256V330"/><rect x="36" y="330" width="220" height="55"/><text x="146" y="363">cassandra_1_data</text>
+  </g>
+  <rect x="365" y="184" width="220" height="72"/><text class="b" x="475" y="212">cassandra-2</text><text x="475" y="237">16 tokenů · kopie dat</text>
+  <rect x="694" y="184" width="220" height="72"/><text class="b" x="804" y="212">cassandra-3</text><text x="804" y="237">16 tokenů · kopie dat</text>
+  <path class="link both" d="M256 220H365"/><path class="link both" d="M585 220H694"/>
+  <path class="link both" d="M215 256V275H735V256"/>
+  <path class="link" d="M475 256V330"/><path class="link" d="M804 256V330"/>
+  <rect x="365" y="330" width="220" height="55"/><text x="475" y="363">cassandra_2_data</text>
+  <rect x="694" y="330" width="220" height="55"/><text x="804" y="363">cassandra_3_data</text>
+</svg>

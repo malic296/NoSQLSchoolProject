@@ -24,7 +24,7 @@ APP_PASSWORD = os.environ["APP_PASSWORD"]
 RO_USER = os.environ["RO_USER"]
 RO_PASSWORD = os.environ["RO_PASSWORD"]
 
-FACTORY_PASSWORD = "cassandra"
+FACTORY_PASSWORD = os.environ["CASSANDRA_INITIAL_PASSWORD"]
 REPLICATION = f"{{'class': 'NetworkTopologyStrategy', '{DC}': {RF}}}"
 DATA_DIR = "/data"
 
@@ -55,34 +55,20 @@ def connect():
     raise SystemExit(f"nelze se pripojit ke clusteru: {failure}")
 
 
-def role_exists(session, role):
-    return session.execute("SELECT role FROM system_auth.roles WHERE role = %s", (role,)).one() is not None
-
-
-def set_password(session, role, password):
-    if not role_exists(session, role):
-        session.execute(f"CREATE ROLE {role} WITH LOGIN = true AND PASSWORD = %s", (password,))
-        return
-    try:
-        session.execute(f"ALTER ROLE {role} WITH PASSWORD = %s", (password,))
-    except Exception as error:
-        if "can only be changed every" not in str(error):
-            raise
-        log.info("heslo role %s bylo zmeneno pred chvili, preskakuji", role)
-
-
 def setup_security(session, used_password):
-    for system_keyspace in ("system_auth", "system_distributed", "system_traces"):
-        session.execute(f"ALTER KEYSPACE {system_keyspace} WITH replication = {REPLICATION}")
+    session.execute(f"CREATE KEYSPACE IF NOT EXISTS {KEYSPACE} WITH replication = {REPLICATION}")
+    for name in ("system_auth", "system_distributed", "system_traces", KEYSPACE):
+        row = session.execute(
+            "SELECT replication FROM system_schema.keyspaces WHERE keyspace_name = %s", (name,)
+        ).one()
+        if row.replication.get(DC) != str(RF):
+            session.execute(f"ALTER KEYSPACE {name} WITH replication = {REPLICATION}")
 
     if used_password == FACTORY_PASSWORD:
         session.execute(f"ALTER ROLE {SUPERUSER} WITH PASSWORD = %s", (SUPERUSER_PASSWORD,))
 
     for role, password in ((APP_USER, APP_PASSWORD), (RO_USER, RO_PASSWORD)):
-        set_password(session, role, password)
-
-    session.execute(f"CREATE KEYSPACE IF NOT EXISTS {KEYSPACE} WITH replication = {REPLICATION}")
-    session.execute(f"ALTER KEYSPACE {KEYSPACE} WITH replication = {REPLICATION}")
+        session.execute(f"CREATE ROLE IF NOT EXISTS {role} WITH LOGIN = true AND PASSWORD = %s", (password,))
 
     session.execute(f"GRANT SELECT ON KEYSPACE {KEYSPACE} TO {APP_USER}")
     session.execute(f"GRANT MODIFY ON KEYSPACE {KEYSPACE} TO {APP_USER}")
@@ -176,13 +162,13 @@ def setup_schema(session):
     """)
 
     session.execute("""
-        CREATE OR REPLACE FUNCTION brl_to_czk(amount double)
+        CREATE FUNCTION IF NOT EXISTS brl_to_czk(amount double)
         CALLED ON NULL INPUT RETURNS double LANGUAGE java
         AS 'return amount == null ? null : Double.valueOf(amount.doubleValue() * 5.35);'
     """)
 
     session.execute("""
-        CREATE OR REPLACE FUNCTION avg_state(state tuple<int, double>, value double)
+        CREATE FUNCTION IF NOT EXISTS avg_state(state tuple<int, double>, value double)
         CALLED ON NULL INPUT RETURNS tuple<int, double> LANGUAGE java
         AS 'if (value == null) return state;
             state.setInt(0, state.getInt(0) + 1);
@@ -191,14 +177,14 @@ def setup_schema(session):
     """)
 
     session.execute("""
-        CREATE OR REPLACE FUNCTION avg_final(state tuple<int, double>)
+        CREATE FUNCTION IF NOT EXISTS avg_final(state tuple<int, double>)
         CALLED ON NULL INPUT RETURNS double LANGUAGE java
         AS 'if (state.getInt(0) == 0) return Double.valueOf(0.0);
             return Double.valueOf(state.getDouble(1) / state.getInt(0));'
     """)
 
     session.execute("""
-        CREATE OR REPLACE AGGREGATE avg_price(double)
+        CREATE AGGREGATE IF NOT EXISTS avg_price(double)
         SFUNC avg_state STYPE tuple<int, double> FINALFUNC avg_final INITCOND (0, 0.0)
     """)
 

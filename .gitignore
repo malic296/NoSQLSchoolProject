@@ -150,6 +150,7 @@ activemq-data/
 *.sage.py
 
 # Environments
+/OBHAJOBA.md
 .env
 *.env
 !.env.example

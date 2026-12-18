@@ -1,18 +1,16 @@
 import base64
-import glob
 import json
 import logging
-import os
 import time
 import urllib.error
 import urllib.request
 import uuid
+from es_setup import ELASTIC_PASSWORD, request
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s  %(levelname)s  %(message)s")
 log = logging.getLogger("kibana-setup")
 
 KIBANA_URL = "http://kibana:5601"
-ELASTIC_PASSWORD = os.environ["ELASTIC_PASSWORD"]
 RESULTS_DIR = "/results"
 
 DATA_VIEWS = [
@@ -64,36 +62,55 @@ def create_data_views():
             log.info("data view %s vytvoren", view["id"])
 
 
-def import_saved_objects():
-    files = sorted(glob.glob(os.path.join(RESULTS_DIR, "*.ndjson")))
-    if not files:
-        log.warning("v %s neni zadny .ndjson soubor, import dashboardu preskocen", RESULTS_DIR)
-        return
+def wait_for_data():
+    expected = {"flights": 40000, "airports": 322, "airlines": 14}
+    for _ in range(120):
+        counts = {}
+        for index in expected:
+            try:
+                counts[index] = request("GET", f"/{index}/_count")["count"]
+            except urllib.error.HTTPError as error:
+                if error.code != 404:
+                    raise
+        log.info("Počty dokumentů: %s", counts)
+        if counts == expected:
+            return
+        time.sleep(3)
+    raise SystemExit(f"Neúplný import: {counts}, očekáváno {expected}")
 
-    for path in files:
-        boundary = uuid.uuid4().hex
-        with open(path, "rb") as handle:
-            content = handle.read()
+
+def import_saved_objects():
+    try:
+        call("GET", "/api/saved_objects/dashboard/dashboard-letecka-doprava")
+        log.info("Dashboard již existuje, zachovávám uložené změny.")
+        return
+    except urllib.error.HTTPError as error:
+        if error.code != 404:
+            raise
+
+    boundary = uuid.uuid4().hex
+    with open(f"{RESULTS_DIR}/dashboard.ndjson", "rb") as handle:
         body = b"".join([
             f"--{boundary}\r\n".encode(),
-            f'Content-Disposition: form-data; name="file"; filename="{os.path.basename(path)}"\r\n'.encode(),
+            b'Content-Disposition: form-data; name="file"; filename="dashboard.ndjson"\r\n',
             b"Content-Type: application/ndjson\r\n\r\n",
-            content,
+            handle.read(),
             f"\r\n--{boundary}--\r\n".encode(),
         ])
-        result = call(
-            "POST",
-            "/api/saved_objects/_import?overwrite=true",
-            body=body,
-            content_type=f"multipart/form-data; boundary={boundary}",
-        )
-        log.info("import %s: uspesne %s objektu", os.path.basename(path), result.get("successCount"))
-        for error in result.get("errors", []):
-            log.error("chyba importu: %s", error)
+    result = call(
+        "POST",
+        "/api/saved_objects/_import?overwrite=true",
+        body=body,
+        content_type=f"multipart/form-data; boundary={boundary}",
+    )
+    if not result.get("success") or result.get("successCount", 0) < 10:
+        raise SystemExit(f"Import dashboardu selhal: {result.get('errors', result)}")
+    log.info("Importováno %s objektů", result["successCount"])
 
 
 if __name__ == "__main__":
     wait_for_kibana()
+    wait_for_data()
     create_data_views()
     import_saved_objects()
     log.info("nastaveni kibany dokonceno")

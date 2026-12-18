@@ -11,10 +11,8 @@ log = logging.getLogger("es-setup")
 
 ES_URL = "http://elasticsearch:9200"
 ELASTIC_PASSWORD = os.environ["ELASTIC_PASSWORD"]
-KIBANA_PASSWORD = os.environ["KIBANA_PASSWORD"]
-LOGSTASH_PASSWORD = os.environ["LOGSTASH_PASSWORD"]
 
-OUR_INDICES = ["flights*", "airports*", "airlines*"]
+OUR_INDICES = ["flights", "airports", "airlines"]
 
 
 def request(method, path, payload=None):
@@ -23,39 +21,42 @@ def request(method, path, payload=None):
     req = urllib.request.Request(f"{ES_URL}{path}", data=data, method=method)
     req.add_header("Content-Type", "application/json")
     req.add_header("Authorization", f"Basic {token}")
-    with urllib.request.urlopen(req, timeout=30) as response:
-        body = response.read().decode()
-        return json.loads(body) if body else {}
-
-
-def wait_for_elasticsearch():
-    for attempt in range(1, 61):
+    for attempt in range(30):
         try:
-            health = request("GET", "/_cluster/health")
-            if health.get("status") in ("green", "yellow"):
-                log.info("elasticsearch je dostupny, stav %s", health["status"])
-                return
-        except Exception as error:
-            log.warning("cekam na elasticsearch (%s/60): %s", attempt, error)
-        time.sleep(5)
-    raise SystemExit("elasticsearch nenabehl")
+            with urllib.request.urlopen(req, timeout=30) as response:
+                body = response.read().decode()
+                return json.loads(body) if body else {}
+        except urllib.error.HTTPError as error:
+            if error.code != 503 or attempt == 29:
+                raise
+            log.info("Elasticsearch ještě nepřijímá požadavek %s", path)
+            time.sleep(2)
 
 
 def setup_users():
-    request("POST", "/_security/user/kibana_system/_password", {"password": KIBANA_PASSWORD})
+    try:
+        if request("GET", "/_security/user/logstash_internal"):
+            log.info("Účty jsou připravené.")
+            return
+    except urllib.error.HTTPError as error:
+        if error.code != 404:
+            raise
+
+    request("POST", "/_security/user/elastic/_password", {"password": ELASTIC_PASSWORD})
+    request("POST", "/_security/user/kibana_system/_password", {"password": os.environ["KIBANA_PASSWORD"]})
     log.info("heslo uzivatele kibana_system nastaveno")
 
     request("PUT", "/_security/role/logstash_writer", {
         "cluster": ["monitor", "manage_index_templates"],
         "indices": [{
             "names": OUR_INDICES,
-            "privileges": ["create_index", "create", "index", "write", "view_index_metadata", "auto_configure"],
+            "privileges": ["create_index", "index", "view_index_metadata"],
         }],
     })
     log.info("role logstash_writer omezena na indexy %s", ", ".join(OUR_INDICES))
 
     request("PUT", "/_security/user/logstash_internal", {
-        "password": LOGSTASH_PASSWORD,
+        "password": os.environ["LOGSTASH_PASSWORD"],
         "roles": ["logstash_writer"],
         "full_name": "Logstash zapisovaci ucet",
     })
@@ -63,6 +64,5 @@ def setup_users():
 
 
 if __name__ == "__main__":
-    wait_for_elasticsearch()
     setup_users()
     log.info("nastaveni zabezpeceni dokonceno")

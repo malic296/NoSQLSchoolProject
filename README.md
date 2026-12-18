@@ -24,18 +24,18 @@ Téma 2. části: Letecká doprava v USA (2015) – lety, letiště a aerolinky 
 | `1 - NoSQL technologie/docker-compose.yml` | spuštění celého řešení 1. části jedním příkazem | ☑ |
 | `1 - NoSQL technologie/.env.example` | vzor konfigurace a přihlašovacích údajů | ☑ |
 | `1 - NoSQL technologie/HOWTO.md` | postup nasazení řešení | ☑ |
-| `1 - NoSQL technologie/queries.txt` | 15 netriviálních dotazů do databáze (zároveň popsaných v `README.md`) | ☐ |
+| `1 - NoSQL technologie/queries.txt` | 15 příkladů včetně výpadku, trasování a UDF/UDA | ☑ |
 | `1 - NoSQL technologie/scripts/` | inicializační skripty a kontrolní skript (`check.py`) | ☑ |
-| `1 - NoSQL technologie/README.md` | popis řešení 1. části | ☐ |
-| `2 - Elastic Stack/data/` | datové soubory, Jupyter notebook s analýzou dat a `requirements.txt` | ☐ |
+| [1. část](1%20-%20NoSQL%20technologie/README.md) | popis řešení, schéma a dotazy | ☑ |
+| `2 - Elastic Stack/data/` | datové soubory, Jupyter notebook s analýzou dat a `requirements.txt` | ☑ |
 | `2 - Elastic Stack/docker-compose.yml` | spuštění celého řešení 2. části jedním příkazem | ☑ |
 | `2 - Elastic Stack/.env.example` | vzor konfigurace a přihlašovacích údajů | ☑ |
 | `2 - Elastic Stack/elk/` | konfigurační a doplňkové soubory řešení Elastic Stack | ☑ |
 | `2 - Elastic Stack/HOWTO.md` | postup nasazení řešení | ☑ |
-| `2 - Elastic Stack/README.md` | popis řešení 2. části | ☐ |
-| `2 - Elastic Stack/results/` | exportované saved objects (NDJSON) a obrázky vizualizací | ☐ |
-| `2 - Elastic Stack/results/HOWTO.md` | popis tvorby vizualizací | ☐ |
-| `2 - Elastic Stack/results/README.md` | popis jednotlivých vizualizací a jejich výsledků | ☐ |
+| [2. část](2%20-%20Elastic%20Stack/README.md) | popis dat, konfigurace a dotazů | ☑ |
+| `2 - Elastic Stack/results/` | export NDJSON a snímek všech osmi vizualizací | ☑ |
+| [Tvorba vizualizací](2%20-%20Elastic%20Stack/results/HOWTO.md) | postup v Lens | ☑ |
+| [Výsledky](2%20-%20Elastic%20Stack/results/README.md) | výklad jednotlivých panelů | ☑ |
 | `.gitignore` | obsahuje minimálně `.env` | ☑ |
 
 ## Spuštění
@@ -48,7 +48,7 @@ cp .env.example .env
 docker compose up -d
 ```
 
-Ve Windows PowerShell vytvořte `.env` příkazem `Copy-Item .env.example .env`. Postup pro 2. část je stejný ve složce `2 - Elastic Stack`. Podrobný postup je v souboru `HOWTO.md` každé části.
+Ve Windows PowerShell vytvořte `.env` příkazem `Copy-Item .env.example .env`. Postup pro 2. část je stejný ve složce `2 - Elastic Stack`. Podrobnosti: [spuštění Cassandry](1%20-%20NoSQL%20technologie/HOWTO.md) a [spuštění Elastic Stacku](2%20-%20Elastic%20Stack/HOWTO.md).
 
 ## Pravidla práce s repozitářem
 

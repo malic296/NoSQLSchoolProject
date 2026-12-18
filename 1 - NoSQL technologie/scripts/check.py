@@ -1,10 +1,13 @@
+import csv
 import os
 import socket
 import subprocess
+from collections import Counter
+from pathlib import Path
 
-KEYSPACE = os.environ.get("CASSANDRA_KEYSPACE", "school_project")
-USER = os.environ.get("CASSANDRA_SUPERUSER", "cassandra")
-PASSWORD = os.environ.get("CASSANDRA_SUPERUSER_PASSWORD", "cassandra")
+KEYSPACE = os.environ["CASSANDRA_KEYSPACE"]
+USER = os.environ["CASSANDRA_SUPERUSER"]
+PASSWORD = os.environ["CASSANDRA_SUPERUSER_PASSWORD"]
 NODES = ["cassandra-1", "cassandra-2", "cassandra-3"]
 TABLES = ["products", "orders", "order_items", "orders_by_status"]
 
@@ -16,7 +19,7 @@ def section(title):
 def run(command):
     result = subprocess.run(command, capture_output=True, text=True)
     if result.returncode != 0:
-        return f"CHYBA: {(result.stderr or result.stdout).strip()}"
+        raise SystemExit(f"CHYBA: {(result.stderr or result.stdout).strip()}")
     return result.stdout.strip()
 
 
@@ -66,10 +69,14 @@ def token_distribution():
 
 def row_counts():
     section(f"4) POCET ZAZNAMU V CELEM CLUSTERU (keyspace {KEYSPACE})")
-    for table in TABLES:
-        output = cqlsh(NODES[0], f"SELECT count(*) FROM {KEYSPACE}.{table}")
-        numbers = [line.strip() for line in output.splitlines() if line.strip().isdigit()]
-        print(f"{table:<22} {numbers[0] if numbers else output:>12}")
+    queries = " ".join(f"SELECT count(*) FROM {KEYSPACE}.{table};" for table in TABLES)
+    print("Koordinátor".ljust(18), *(f"{table:>17}" for table in TABLES))
+    for node in NODES:
+        output = cqlsh(node, "CONSISTENCY ONE; " + queries)
+        counts = [line.strip() for line in output.splitlines() if line.strip().isdigit()]
+        if len(counts) != len(TABLES):
+            raise SystemExit(output)
+        print(node.ljust(18), *(f"{count:>17}" for count in counts))
 
 
 def per_node_size():
@@ -90,20 +97,28 @@ def per_node_size():
 
 def per_node_partitions():
     local = socket.gethostname()
-    section(f"6) POCET PARTITIONS NA TOMTO UZLU ({local}, nodetool tablestats)")
+    section(f"6) FYZICKÉ ŘÁDKY A VELIKOST ODDÍLŮ NA UZLU {local}")
+    print("Tabulka                 řádky    oddíly     min B   průměr B      max B")
+    root = Path("/var/lib/cassandra/data") / KEYSPACE
+    files = [str(p) for table in TABLES for p in root.glob(f"{table}-*/*-Data.db")]
+    if not files:
+        raise SystemExit("Nenalezeny žádné SSTable. Zkontrolujte import.")
+    sizes = {table: Counter() for table in TABLES}
+    counts = dict.fromkeys(TABLES, 0)
+    command = ["/opt/cassandra/tools/bin/sstablepartitions", "-m", "-t", "0", *files]
+    with subprocess.Popen(command, stdout=subprocess.PIPE, text=True) as process:
+        for row in csv.DictReader(process.stdout):
+            table = row["table"]
+            sizes[table][row["keyBinary"]] += int(row["size"])
+            counts[table] += int(row["rowCount"])
+        if process.wait():
+            raise SystemExit("Čtení SSTable selhalo.")
     for table in TABLES:
-        stats = nodetool("tablestats", f"{KEYSPACE}.{table}")
-        count = next(
-            (line.split(":")[1].strip() for line in stats.splitlines()
-             if "Number of partitions (estimate)" in line),
-            "?",
-        )
-        print(f"{table:<22} {count:>12}")
-    print(
-        "\nnodetool mluvi pres JMX, ktere je dostupne jen lokalne, proto skript vypisuje"
-        "\npartitions tohoto uzlu. Pri RF=3 a 3 uzlech drzi kazdy uzel vsechna data,"
-        "\ntakze cisla na ostatnich uzlech jsou stejna (viz sloupec Owns v sekci 1)."
-    )
+        values = sizes[table].values()
+        if not values:
+            raise SystemExit(f"Chybí SSTable pro {table}.")
+        print(f"{table:<20} {counts[table]:8} {len(values):9} {min(values):9} "
+              f"{sum(values)/len(values):10.1f} {max(values):10}")
 
 
 def security():
@@ -114,6 +129,7 @@ def security():
 
 
 if __name__ == "__main__":
+    nodetool("flush", KEYSPACE)
     cluster_state()
     token_distribution()
     row_counts()

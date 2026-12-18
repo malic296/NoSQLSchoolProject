@@ -1,35 +1,38 @@
-# Návod ke spuštění (ELK Stack)
+# Spuštění Elastic Stacku
 
-Tato sekce popisuje, jak krok za krokem spustit projektovou část Elastic Stacku.
+Ověřeno na Linuxu x86_64 s Docker Engine a Docker Compose. Pro tuto část vyhraďte Dockeru alespoň 6 GB RAM na počítači s 16 GB a alespoň 10 GB volného místa pro obrazy, data a rezervu. Odhad: poprvé 3–10 minut podle připojení, s obrazy po `down` přibližně 1–3 minuty, nad již běžícími službami obvykle několik sekund.
 
-## 1. Konfigurace prostředí
-Ve složce `ELK` se nachází soubor `.env.example`. Zkopírujte jej, přejmenujte na `.env` a doplňte vlastní přístupová hesla pro služby:
+```sh
+git clone https://github.com/malic296/NoSQLSchoolProject.git
+cd "NoSQLSchoolProject/2 - Elastic Stack"
+cp .env.example .env
+docker compose up -d
+```
 
-    cp .env.example .env
+U staženého projektu začněte v adresáři této části. V PowerShellu použijte `Copy-Item .env.example .env`. Kopii vytvořte jen poprvé. CSV jsou připravená, `split_data.py` se při nasazení nepoužívá.
 
-*(Pro testování na lokálním prostředí a účely hodnocení je doporučeno nechat hodnoty tak, jak jsou předvyplněné v repozitáři).*
+## Kontrola
 
-## 2. Spuštění kontejnerů
-V adresáři `ELK` spusťte všechny služby jediným příkazem:
+```sh
+docker compose logs -f kibana-setup
+docker compose ps -a
+```
 
-    docker compose up -d
+1. `elasticsearch`, `kibana`, `logstash` jsou `healthy`. `es-setup` a `kibana-setup` mají `Exited (0)`. Při prvním startu log hlásí `Importováno 10 objektů`, při opakování zachová existující dashboard.
+2. Na [localhost:5601](http://localhost:5601) se přihlaste jako `elastic` s `ELASTIC_PASSWORD` ze svého `.env`. V **Dashboards** otevřete [Letecká doprava v USA (2015)](http://localhost:5601/app/dashboards#/view/dashboard-letecka-doprava). Očekávejte osm panelů a počet 40 000. Časový rozsah se ukládá s dashboardem. V Discover nastavte 1.–3. ledna 2015.
+3. V **Dev Tools → Console** spusťte:
 
-Co se stane na pozadí:
-1. Nastartuje Elasticsearch.
-2. Jakmile hlásí stav `healthy`, spustí se jednorázový Python skript `setup.py`, který vytvoří bezpečné účty pro Logstash a Kibanu.
-3. Poté nastartuje Kibana a Logstash. Logstash automaticky začne stahovat a parsovat 6 CSV souborů do 3 indexů (`flights-000001`, `airports-000001`, `airlines-000001`).
+   ```http
+   GET _cat/indices/flights,airports,airlines?v
+   GET _cat/shards/flights,airports,airlines?v
+   GET _cat/allocation?v
+   ```
 
-## 3. Přístup a vizualizace
-* **Kibana:** Dostupná na adrese `http://localhost:5601`.
-* **Přihlášení:** Výchozí uživatel je `elastic`, heslo je hodnota `ELASTIC_PASSWORD` ze souboru `.env`.
-* **Data:** Po načtení Logstashem jsou data okamžitě vidět v sekci *Management -> Dev Tools* příkazem `GET _cat/indices?v`.
-* Vyhledávací REST API dotazy lze spouštět přímo v konzoli Dev Tools (jejich znění je v `elk/queries/queries.txt`).
+   `flights` má 40 000 dokumentů, `airports` 322 a `airlines` 14. Tři primární shardy jsou `STARTED`, tři repliky `UNASSIGNED`. Na jednom uzlu je tedy `yellow` očekávaný stav. Další [dotazy](elk/queries/queries.txt) jsou ve formátu konzole.
 
-## 4. Zastavení a vyčištění
-Pro ukončení chodu a smazání kontejnerů spusťte:
+`docker compose down` ponechá indexy, účty, dashboard i pozice čtení. Pro nové spuštění ponechte stejná hesla. Čistý test **odstraní obě datová úložiště včetně vlastních změn v Kibaně**:
 
-    docker compose down
-
-Pro úplné promazání databázových svazků a začátek načisto použijte:
-
-    docker compose down -v
+```sh
+docker compose down -v
+docker compose up -d
+```

@@ -1,32 +1,39 @@
-# Návod k nasazení (HOWTO) - Část 1: NoSQL (Apache Cassandra)
+# Spuštění Cassandry
 
-## 1. Požadavky na systém
-*   **Operační paměť (RAM):** Minimálně 16 GB RAM (každý uzel Cassandry má alokováno 512 MB haldy, plus režie kontejnerů a OS).
-*   **Architektura:** Testováno a plně funkční na platformě x86_64.
-*   **Nástroje:** Nainstalovaný Docker a Docker Compose.
+Ověřeno na Linuxu x86_64 s Docker Engine a zásuvným modulem Docker Compose. Pro samostatný běh vyhraďte Dockeru alespoň 8 GB RAM na počítači s 16 GB. První sestavení potřebuje internet pro obrazy a Python driver. Data jsou v repozitáři. Počítejte přibližně s 5–10 minutami při prvním importu, 2–4 minutami po `down` a sekundami až desítkami sekund při opakovaném `up` nad běžícími uzly.
 
-## 2. Postup nasazení
-1. Naklonujte repozitář nebo rozbalte adresář s projektem.
-2. V kořenovém adresáři repozitáře vytvořte kopii vzorového souboru proměnných prostředí:
-   `cp .env.example .env` (Linux/Mac) nebo `Copy-Item .env.example .env` (PowerShell).
-3. Přejděte do složky 1. části:
-   `cd "1 - NoSQL technologie"`
-4. Spusťte celé řešení na pozadí jediným příkazem:
-   `docker compose up -d`
-5. Vyčkejte na inicializaci. Sledovat průběh importu dat můžete příkazem:
-   `docker compose logs -f cassandra-init`
+```sh
+git clone https://github.com/malic296/NoSQLSchoolProject.git
+cd "NoSQLSchoolProject/1 - NoSQL technologie"
+cp .env.example .env
+docker compose up -d
+```
 
-## 3. Orientační čas spuštění
-*   **První spuštění (včetně stažení Docker obrazů a importu ~240 000 záznamů):** Cca 5–8 minut v závislosti na rychlosti sítě a disku.
-*   **Opakované spuštění (již stažené obrazy a existující data):** Cca 2–3 minuty (čeká se pouze na Discovery fázi Cassandry). Importní skript je idempotentní a přeskočí se.
+Máte-li projekt stažený, začněte v adresáři této části. V PowerShellu použijte `Copy-Item .env.example .env`. Kopii vytvářejte jen poprvé. Další kroky slouží pouze ke kontrole.
 
-## 4. Kontrola správného běhu řešení
-Úspěšné nasazení ověříte spuštěním kontrolního Python skriptu uvnitř hlavního uzlu. Tento skript vypíše stav clusteru, rozložení dat (tokeny) a aktuální počet záznamů v databázi.
+```sh
+docker compose logs -f cassandra-init
+docker compose ps -a
+docker compose exec cassandra-1 python3 /scripts/check.py
+docker compose exec cassandra-2 python3 /scripts/check.py
+docker compose exec cassandra-3 python3 /scripts/check.py
+```
 
-**Příkaz:**
-`docker compose exec cassandra-1 python3 /scripts/check.py`
+- Poslední zpráva importu je `inicializace dokoncena`. `cassandra-init` skončí s kódem 0. Tři databázové služby mají stav `healthy`.
+- `nodetool status` ukazuje třikrát `UN`, 16 tokenů na uzel, `Owns` 100 % pro `school_project`. Dále se vypíše 48 tokenů a role.
+- Každý běh skriptu zkontroluje logické počty přes všechny tři koordinátory. Sekce 6 měří fyzická data právě toho uzlu, ve kterém příkaz běží. Po čistém importu očekávejte na každém uzlu 32 951 produktů, 99 441 objednávek, 112 650 položek a 99 441 řádků podle stavu. Kontrolu provádějte po importu, mimo simulaci výpadku.
 
-**Očekávaný výstup (kontrolní seznam):**
-*   V sekci STAV CLUSTERU musí být vidět 3 uzly se statusem `UN` (Up, Normal).
-*   V sekci ROZLOŽENÍ TOKENŮ musí být vypsány přidělené rozsahy pro všechny 3 uzly.
-*   V sekci POČET ZÁZNAMŮ musí být hodnota > 0 (pokud doběhl inicializační kontejner).
+Pro [dotazy](queries.txt) otevřete `cqlsh` uvnitř prvního uzlu. Heslo se načte z prostředí kontejneru:
+
+```sh
+docker compose exec cassandra-1 sh -c 'exec cqlsh -u "$CASSANDRA_SUPERUSER" -p "$CASSANDRA_SUPERUSER_PASSWORD"'
+```
+
+Pro ruční ověření práv použijte `docker compose exec cassandra-1 cqlsh -u olist_readonly` a po výzvě zadejte `RO_PASSWORD`. `SELECT * FROM school_project.products LIMIT 1;` projde, `DELETE FROM school_project.cart_sessions WHERE customer_id = 'test-prav';` skončí `Unauthorized`. Stejný příkaz s `olist_app` a `APP_PASSWORD` projde.
+
+`docker compose down` ponechá datové svazky. Při dalším `docker compose up -d` zachovejte stejné přihlašovací údaje. Čistý test **smaže všechna data této části**:
+
+```sh
+docker compose down -v
+docker compose up -d
+```
