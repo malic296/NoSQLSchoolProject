@@ -3,9 +3,7 @@ name: elastic-stack
 services:
   elasticsearch:
     image: elastic/elasticsearch:${ELASTIC_VERSION}
-    container_name: elasticsearch
     environment:
-      - node.name=elasticsearch
       - discovery.type=single-node
       - ELASTIC_PASSWORD=${ELASTIC_PASSWORD}
       - ES_JAVA_OPTS=${ES_JAVA_OPTS}
@@ -15,8 +13,6 @@ services:
     volumes:
       - ${ELK_PATH:-./elk}/elasticsearch/config/elasticsearch.yml:/usr/share/elasticsearch/config/elasticsearch.yml:ro
       - es_data:/usr/share/elasticsearch/data
-    networks:
-      - elk
     healthcheck:
       test:
         - CMD-SHELL
@@ -28,10 +24,10 @@ services:
       retries: 30
       start_period: 30s
 
+  # Hesla a práva
   es-setup:
     image: python:${PYTHON_VERSION:-3.13.18-slim}
     mem_limit: 128m
-    container_name: es-setup
     depends_on:
       elasticsearch:
         condition: service_healthy
@@ -41,14 +37,10 @@ services:
       - LOGSTASH_PASSWORD=${LOGSTASH_PASSWORD}
     volumes:
       - ${ELK_PATH:-./elk}/setup:/setup:ro
-    networks:
-      - elk
-    command: ["python", "/setup/es_setup.py"]
-    restart: "no"
+    command: ["python", "-u", "/setup/es_setup.py"]
 
   kibana:
     image: elastic/kibana:${ELASTIC_VERSION}
-    container_name: kibana
     depends_on:
       es-setup:
         condition: service_completed_successfully
@@ -64,14 +56,12 @@ services:
       - "127.0.0.1:${KIBANA_PORT}:5601"
     volumes:
       - ${ELK_PATH:-./elk}/kibana/config/kibana.yml:/usr/share/kibana/config/kibana.yml:ro
-    networks:
-      - elk
     healthcheck:
       test:
         - CMD-SHELL
         - >
           curl -fsS "http://localhost:5601/api/status"
-          | grep -q '"level":"available"'
+          | grep -q '"overall":{"level":"available"'
       interval: 10s
       timeout: 10s
       retries: 60
@@ -79,7 +69,6 @@ services:
 
   logstash:
     image: elastic/logstash:${ELASTIC_VERSION}
-    container_name: logstash
     depends_on:
       es-setup:
         condition: service_completed_successfully
@@ -94,8 +83,6 @@ services:
       - ${ELK_PATH:-./elk}/logstash/template:/usr/share/logstash/template:ro
       - ${DATA_PATH:-./data}:/data:ro
       - ls_data:/usr/share/logstash/data
-    networks:
-      - elk
     healthcheck:
       test:
         - CMD-SHELL
@@ -107,10 +94,10 @@ services:
       retries: 40
       start_period: 60s
 
+  # Kontrola počtů a import dashboardu
   kibana-setup:
     image: python:${PYTHON_VERSION:-3.13.18-slim}
     mem_limit: 128m
-    container_name: kibana-setup
     depends_on:
       kibana:
         condition: service_healthy
@@ -121,15 +108,8 @@ services:
     volumes:
       - ${ELK_PATH:-./elk}/setup:/setup:ro
       - ${RESULTS_PATH:-./results}:/results:ro
-    networks:
-      - elk
-    command: ["python", "/setup/kibana_setup.py"]
-    restart: "no"
+    command: ["python", "-u", "/setup/kibana_setup.py"]
 
 volumes:
   es_data:
   ls_data:
-
-networks:
-  elk:
-    driver: bridge

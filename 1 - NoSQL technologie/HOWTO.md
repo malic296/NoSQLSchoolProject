@@ -1,39 +1,50 @@
 # Spuštění Cassandry
 
-Ověřeno na Linuxu x86_64 s Docker Engine a zásuvným modulem Docker Compose. Pro samostatný běh vyhraďte Dockeru alespoň 8 GB RAM na počítači s 16 GB. První sestavení potřebuje internet pro obrazy a Python driver. Data jsou v repozitáři. Počítejte přibližně s 5–10 minutami při prvním importu, 2–4 minutami po `down` a sekundami až desítkami sekund při opakovaném `up` nad běžícími uzly.
+Linux x86_64, Docker Compose, alespoň 8 GB RAM pro Docker. Odhad se stažením obrazu 5–10 minut, po `down` 2–4 minuty, nad běžícími uzly několik sekund.
 
 ```sh
 git clone https://github.com/malic296/NoSQLSchoolProject.git
 cd "NoSQLSchoolProject/1 - NoSQL technologie"
-cp .env.example .env
+cp .env.example .env       # Jen poprvé
 docker compose up -d
 ```
 
-Máte-li projekt stažený, začněte v adresáři této části. V PowerShellu použijte `Copy-Item .env.example .env`. Kopii vytvářejte jen poprvé. Další kroky slouží pouze ke kontrole.
+V PowerShellu místo `cp` použijte `Copy-Item .env.example .env`. Lokální Python ani PyPI nejsou potřeba.
+
+## Kontrola
 
 ```sh
-docker compose logs -f cassandra-init
-docker compose ps -a
+docker compose logs -f cassandra-init   # Inicializace dokončena.
+docker compose ps -a                    # 3× healthy, init Exited (0)
 docker compose exec cassandra-1 python3 /scripts/check.py
 docker compose exec cassandra-2 python3 /scripts/check.py
 docker compose exec cassandra-3 python3 /scripts/check.py
 ```
 
-- Poslední zpráva importu je `inicializace dokoncena`. `cassandra-init` skončí s kódem 0. Tři databázové služby mají stav `healthy`.
-- `nodetool status` ukazuje třikrát `UN`, 16 tokenů na uzel, `Owns` 100 % pro `school_project`. Dále se vypíše 48 tokenů a role.
-- Každý běh skriptu zkontroluje logické počty přes všechny tři koordinátory. Sekce 6 měří fyzická data právě toho uzlu, ve kterém příkaz běží. Po čistém importu očekávejte na každém uzlu 32 951 produktů, 99 441 objednávek, 112 650 položek a 99 441 řádků podle stavu. Kontrolu provádějte po importu, mimo simulaci výpadku.
+Na každém uzlu očekávejte tři `UN`, 16 tokenů na uzel a tyto místní počty:
 
-Pro [dotazy](queries.txt) otevřete `cqlsh` uvnitř prvního uzlu. Heslo se načte z prostředí kontejneru:
+| products | orders | order_items | orders_by_status |
+|---:|---:|---:|---:|
+| 32 951 | 99 441 | 112 650 | 99 441 |
+
+Při dalším `docker compose up -d` se počty nezmění. [Připojení a dotazy](queries.txt).
+
+## Kontrola práv
 
 ```sh
-docker compose exec cassandra-1 sh -c 'exec cqlsh -u "$CASSANDRA_SUPERUSER" -p "$CASSANDRA_SUPERUSER_PASSWORD"'
+docker compose exec cassandra-1 cqlsh -u olist_readonly
 ```
 
-Pro ruční ověření práv použijte `docker compose exec cassandra-1 cqlsh -u olist_readonly` a po výzvě zadejte `RO_PASSWORD`. `SELECT * FROM school_project.products LIMIT 1;` projde, `DELETE FROM school_project.cart_sessions WHERE customer_id = 'test-prav';` skončí `Unauthorized`. Stejný příkaz s `olist_app` a `APP_PASSWORD` projde.
+Zadejte `RO_PASSWORD` z `.env`. Pro `olist_app` s `APP_PASSWORD` projdou oba příkazy.
 
-`docker compose down` ponechá datové svazky. Při dalším `docker compose up -d` zachovejte stejné přihlašovací údaje. Čistý test **smaže všechna data této části**:
+```sql
+SELECT * FROM school_project.products LIMIT 1;                 -- Čtení povoleno
+DELETE FROM school_project.cart_sessions WHERE customer_id = 'test-prav'; -- Unauthorized
+```
+
+## Čistý start
 
 ```sh
-docker compose down -v
+docker compose down -v   # Smaže i data
 docker compose up -d
 ```

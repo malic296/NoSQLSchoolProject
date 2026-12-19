@@ -1,5 +1,6 @@
 name: nosql-cassandra
 
+# Společné nastavení uzlů
 x-cassandra-node: &cassandra-node
   image: cassandra:${CASSANDRA_VERSION}
   entrypoint:
@@ -9,8 +10,16 @@ x-cassandra-node: &cassandra-node
       cp /config/cassandra.yaml /etc/cassandra/cassandra.yaml
       exec docker-entrypoint.sh cassandra -f
   mem_limit: ${CASSANDRA_MEM_LIMIT}
-  networks:
-    - cassandra
+  environment:
+    CASSANDRA_CLUSTER_NAME: ${CASSANDRA_CLUSTER_NAME}
+    CASSANDRA_DC: ${CASSANDRA_DC}
+    CASSANDRA_RACK: ${CASSANDRA_RACK}
+    CASSANDRA_SEEDS: cassandra-1,cassandra-2
+    MAX_HEAP_SIZE: ${CASSANDRA_HEAP_SIZE}
+    HEAP_NEWSIZE: ${CASSANDRA_HEAP_NEWSIZE}
+    CASSANDRA_KEYSPACE: ${CASSANDRA_KEYSPACE}
+    CASSANDRA_SUPERUSER: ${CASSANDRA_SUPERUSER}
+    CASSANDRA_SUPERUSER_PASSWORD: ${CASSANDRA_SUPERUSER_PASSWORD}
   healthcheck:
     test: ["CMD-SHELL", "nodetool info | grep -q 'Native Transport active: true'"]
     interval: 10s
@@ -18,23 +27,9 @@ x-cassandra-node: &cassandra-node
     retries: 30
     start_period: 90s
 
-x-cassandra-env: &cassandra-env
-  CASSANDRA_CLUSTER_NAME: ${CASSANDRA_CLUSTER_NAME}
-  CASSANDRA_DC: ${CASSANDRA_DC}
-  CASSANDRA_RACK: ${CASSANDRA_RACK}
-  CASSANDRA_SEEDS: cassandra-1,cassandra-2
-  MAX_HEAP_SIZE: ${CASSANDRA_HEAP_SIZE}
-  HEAP_NEWSIZE: ${CASSANDRA_HEAP_NEWSIZE}
-  CASSANDRA_KEYSPACE: ${CASSANDRA_KEYSPACE}
-  CASSANDRA_SUPERUSER: ${CASSANDRA_SUPERUSER}
-  CASSANDRA_SUPERUSER_PASSWORD: ${CASSANDRA_SUPERUSER_PASSWORD}
-
 services:
   cassandra-1:
     <<: *cassandra-node
-    container_name: cassandra-1
-    environment:
-      <<: *cassandra-env
     ports:
       - "127.0.0.1:${CASSANDRA_PORT}:9042"
     volumes:
@@ -44,12 +39,9 @@ services:
 
   cassandra-2:
     <<: *cassandra-node
-    container_name: cassandra-2
     depends_on:
       cassandra-1:
         condition: service_healthy
-    environment:
-      <<: *cassandra-env
     volumes:
       - cassandra_2_data:/var/lib/cassandra
       - ${SCRIPTS_PATH:-./scripts}:/scripts:ro
@@ -57,27 +49,19 @@ services:
 
   cassandra-3:
     <<: *cassandra-node
-    container_name: cassandra-3
     depends_on:
       cassandra-2:
         condition: service_healthy
-    environment:
-      <<: *cassandra-env
     volumes:
       - cassandra_3_data:/var/lib/cassandra
       - ${SCRIPTS_PATH:-./scripts}:/scripts:ro
       - ${CONFIG_PATH:-./config/cassandra.yaml}:/config/cassandra.yaml:ro
 
+  # Vytvoření schématu a import CSV
   cassandra-init:
-    image: school-olist-init:${CASSANDRA_DRIVER_VERSION}
-    pull_policy: build
-    build:
-      context: .
-      args:
-        PYTHON_VERSION: ${PYTHON_VERSION}
-        CASSANDRA_DRIVER_VERSION: ${CASSANDRA_DRIVER_VERSION}
+    image: cassandra:${CASSANDRA_VERSION}
+    entrypoint: ["python3", "-u", "/scripts/init.py"]
     mem_limit: 512m
-    container_name: cassandra-init
     depends_on:
       cassandra-1:
         condition: service_healthy
@@ -100,15 +84,8 @@ services:
     volumes:
       - ${SCRIPTS_PATH:-./scripts}:/scripts:ro
       - ${DATA_PATH:-./data}:/data:ro
-    networks:
-      - cassandra
-    restart: "no"
 
 volumes:
   cassandra_1_data:
   cassandra_2_data:
   cassandra_3_data:
-
-networks:
-  cassandra:
-    driver: bridge

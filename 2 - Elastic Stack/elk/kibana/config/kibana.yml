@@ -1,7 +1,6 @@
 server.name: kibana
 server.host: "0.0.0.0"
 server.port: 5601
-server.publicBaseUrl: "http://localhost:5601"
 
 i18n.locale: "en"
 telemetry.enabled: false

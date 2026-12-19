@@ -1,38 +1,42 @@
 # Spuštění Elastic Stacku
 
-Ověřeno na Linuxu x86_64 s Docker Engine a Docker Compose. Pro tuto část vyhraďte Dockeru alespoň 6 GB RAM na počítači s 16 GB a alespoň 10 GB volného místa pro obrazy, data a rezervu. Odhad: poprvé 3–10 minut podle připojení, s obrazy po `down` přibližně 1–3 minuty, nad již běžícími službami obvykle několik sekund.
+Linux x86_64, Docker Compose, alespoň 6 GB RAM pro Docker a 10 GB na disku. Odhad se stažením obrazů 3–10 minut, po `down` 1–3 minuty, při opakovaném `up` několik sekund.
 
 ```sh
 git clone https://github.com/malic296/NoSQLSchoolProject.git
 cd "NoSQLSchoolProject/2 - Elastic Stack"
-cp .env.example .env
+cp .env.example .env       # Jen poprvé
 docker compose up -d
 ```
 
-U staženého projektu začněte v adresáři této části. V PowerShellu použijte `Copy-Item .env.example .env`. Kopii vytvořte jen poprvé. CSV jsou připravená, `split_data.py` se při nasazení nepoužívá.
+V PowerShellu místo `cp` použijte `Copy-Item .env.example .env`.
 
 ## Kontrola
 
 ```sh
-docker compose logs -f kibana-setup
-docker compose ps -a
+docker compose logs -f kibana-setup   # Poprvé: Importováno 10 objektů.
+docker compose ps -a                  # 3× healthy, oba setupy Exited (0)
 ```
 
-1. `elasticsearch`, `kibana`, `logstash` jsou `healthy`. `es-setup` a `kibana-setup` mají `Exited (0)`. Při prvním startu log hlásí `Importováno 10 objektů`, při opakování zachová existující dashboard.
-2. Na [localhost:5601](http://localhost:5601) se přihlaste jako `elastic` s `ELASTIC_PASSWORD` ze svého `.env`. V **Dashboards** otevřete [Letecká doprava v USA (2015)](http://localhost:5601/app/dashboards#/view/dashboard-letecka-doprava). Očekávejte osm panelů a počet 40 000. Časový rozsah se ukládá s dashboardem. V Discover nastavte 1.–3. ledna 2015.
-3. V **Dev Tools → Console** spusťte:
+Otevřete [dashboard v Kibaně](http://localhost:5601/app/dashboards#/view/dashboard-letecka-doprava). Přihlaste se jako `elastic` s `ELASTIC_PASSWORD` z `.env`. Uvidíte osm panelů a 40 000 letů.
 
-   ```http
-   GET _cat/indices/flights,airports,airlines?v
-   GET _cat/shards/flights,airports,airlines?v
-   GET _cat/allocation?v
-   ```
+V **Dev Tools → Console** spusťte:
 
-   `flights` má 40 000 dokumentů, `airports` 322 a `airlines` 14. Tři primární shardy jsou `STARTED`, tři repliky `UNASSIGNED`. Na jednom uzlu je tedy `yellow` očekávaný stav. Další [dotazy](elk/queries/queries.txt) jsou ve formátu konzole.
+```http
+GET _cat/indices/flights,airports,airlines?v
+GET _cat/shards/flights,airports,airlines?v
+GET _cat/allocation?v
+```
 
-`docker compose down` ponechá indexy, účty, dashboard i pozice čtení. Pro nové spuštění ponechte stejná hesla. Čistý test **odstraní obě datová úložiště včetně vlastních změn v Kibaně**:
+| flights | airports | airlines | Primární shardy | Repliky |
+|---:|---:|---:|---|---|
+| 40 000 | 322 | 14 | 3× STARTED | 3× UNASSIGNED |
+
+`yellow` je na jednom uzlu očekávaný stav. [Další dotazy](elk/queries/queries.txt).
+
+## Čistý start
 
 ```sh
-docker compose down -v
+docker compose down -v   # Smaže data i úpravy dashboardu
 docker compose up -d
 ```
